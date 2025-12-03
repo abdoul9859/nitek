@@ -11,8 +11,8 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: sqlite:////app/data/app.db
-      DB_SSLMODE: disable
+      DATABASE_URL: ${DATABASE_URL}
+      DB_SSLMODE: ${DB_SSLMODE:-require}
       HOST: 0.0.0.0
       PORT: "8000"
       RELOAD: "false"

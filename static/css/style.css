@@ -1,17 +1,17 @@
-/* Styles personnalisés pour POWERCLASSS */
+/* Styles personnalisés pour Nitek (thème bleu clair) */
 
 :root {
-    --primary-color: #FBCF00; /* Jaune vibrant */
-    --primary-dark: #E0B900; /* Jaune plus foncé pour hover */
-    --secondary-color: #000000; /* Noir */
+    --primary-color: #0ea5e9; /* Bleu ciel */
+    --primary-dark: #0284c7; /* Bleu plus foncé pour hover */
+    --secondary-color: #0c4a6e; /* Bleu foncé pour contrastes */
     --success-color: #16a34a;
-    --info-color: #0ea5e9;
-    --warning-color: #FBCF00;
+    --info-color: #38bdf8;
+    --warning-color: #f59e0b;
     --danger-color: #ef4444;
-    --light-color: #f8f9fa; /* très léger */
-    --dark-color: #000000;
-    --text-on-yellow: #000000; /* Texte noir sur jaune */
-    --accent-yellow: #FBCF00;
+    --light-color: #f0f7ff; /* fond bleu très léger */
+    --dark-color: #0b1324;
+    --text-on-yellow: #ffffff; /* conservé pour compat compatibilité */
+    --accent-yellow: #38bdf8; /* utilisé par quelques ombres */
 }
 
 body {
@@ -47,7 +47,7 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 
 /* Navigation */
 .navbar {
-    box-shadow: 0 2px 8px rgba(251, 207, 0, 0.3);
+    box-shadow: 0 2px 8px rgba(14, 165, 233, 0.3);
     font-family: 'Anybody', sans-serif;
     padding-top: 0.9rem;
     padding-bottom: 0.9rem;
@@ -56,7 +56,7 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 .navbar-brand {
     font-size: 1.5rem;
     font-weight: 700;
-    color: var(--primary-color) !important;
+    color: #ffffff !important;
 }
 
 .navbar-brand:hover {
@@ -65,35 +65,36 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 }
 
 .navbar-brand i {
-    color: var(--primary-color) !important;
+    color: #ffffff !important;
 }
 
 .navbar-nav .nav-link {
     font-weight: 500;
     transition: all 0.2s ease;
-    color: rgba(255, 255, 255, 0.85) !important;
+    color: rgba(255, 255, 255, 0.95) !important;
     font-family: 'Anybody', sans-serif;
 }
 
 .navbar-nav .nav-link:hover {
-    color: var(--primary-color) !important;
+    color: #ffffff !important;
+    opacity: 0.85;
 }
 
 .navbar-nav .dropdown-menu {
-    background-color: #1a1a1a;
-    border: 1px solid var(--primary-color);
+    background-color: #0ea5e9;
+    border: 1px solid var(--primary-dark);
     font-family: 'Anybody', sans-serif;
 }
 
 .navbar-nav .dropdown-item {
-    color: #fff;
+    color: #ffffff;
     transition: all 0.2s ease;
     font-family: 'Anybody', sans-serif;
 }
 
 .navbar-nav .dropdown-item:hover {
-    background-color: var(--primary-color);
-    color: var(--text-on-yellow);
+    background-color: var(--primary-dark);
+    color: #ffffff;
 }
 
 .navbar-toggler {
@@ -106,7 +107,7 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 
 /* Cards */
 .card {
-    border: 1px solid rgba(251, 207, 0, 0.2);
+    border: 1px solid rgba(14, 165, 233, 0.2);
     border-radius: 15px;
     box-shadow: 0 0.15rem 1.75rem 0 rgba(0, 0, 0, 0.08);
     transition: all 0.3s ease;
@@ -114,12 +115,12 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 
 .card:hover {
     transform: translateY(-2px);
-    box-shadow: 0 0.25rem 2rem 0 rgba(251, 207, 0, 0.3);
+    box-shadow: 0 0.25rem 2rem 0 rgba(14, 165, 233, 0.25);
     border-color: var(--primary-color);
 }
 
 .card-header {
-    background-color: rgba(251, 207, 0, 0.05);
+    background-color: rgba(14, 165, 233, 0.07);
     border-bottom: 2px solid var(--primary-color);
     font-weight: 600;
     color: #000000;
@@ -183,7 +184,7 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 
 .form-control:focus {
     border-color: var(--primary-color);
-    box-shadow: 0 0 0 0.2rem rgba(251, 207, 0, 0.25);
+    box-shadow: 0 0 0 0.2rem rgba(14, 165, 233, 0.25);
 }
 
 .form-select {
@@ -199,35 +200,35 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 
 /* Search inputs in navbar */
 .navbar .input-group-text {
-    background-color: rgba(251, 207, 0, 0.1);
-    border-color: var(--primary-color);
-    color: var(--primary-color);
+    background-color: rgba(255, 255, 255, 0.2);
+    border-color: rgba(255, 255, 255, 0.35);
+    color: #ffffff;
     font-family: 'Anybody', sans-serif;
 }
 
 .navbar .form-control {
     background-color: rgba(255, 255, 255, 0.95);
-    border-color: var(--primary-color);
+    border-color: rgba(255, 255, 255, 0.4);
     font-family: 'Anybody', sans-serif;
 }
 
 .navbar .form-control:focus {
     background-color: #fff;
     border-color: var(--primary-color);
-    box-shadow: 0 0 0 0.2rem rgba(251, 207, 0, 0.3);
+    box-shadow: 0 0 0 0.2rem rgba(14, 165, 233, 0.3);
 }
 
 .navbar .btn-light {
-    background-color: var(--primary-color);
-    border-color: var(--primary-color);
-    color: var(--text-on-yellow);
+    background-color: #ffffff;
+    border-color: #ffffff;
+    color: var(--secondary-color);
     font-family: 'Anybody', sans-serif;
 }
 
 .navbar .btn-light:hover {
-    background-color: var(--primary-dark);
-    border-color: var(--primary-dark);
-    color: var(--text-on-yellow);
+    background-color: #e6f6ff;
+    border-color: #e6f6ff;
+    color: var(--secondary-color);
 }
 
 /* Tables */
@@ -273,7 +274,7 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
     transition: none;
 }
 
-.table tbody tr:hover { background-color: rgba(251, 207, 0, 0.08); }
+.table tbody tr:hover { background-color: rgba(14, 165, 233, 0.08); }
 
 /* Badges */
 .badge {
@@ -282,8 +283,8 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 }
 
 .badge.bg-warning {
-    background-color: var(--primary-color) !important;
-    color: var(--text-on-yellow) !important;
+    background-color: var(--warning-color) !important;
+    color: #000000 !important;
 }
 
 /* Links and accents */
@@ -293,7 +294,7 @@ a {
 }
 
 a:hover {
-    color: var(--primary-color);
+    color: var(--primary-dark);
 }
 
 .text-primary {
@@ -302,7 +303,7 @@ a:hover {
 
 .bg-primary {
     background-color: var(--primary-color) !important;
-    color: var(--text-on-yellow) !important;
+    color: #ffffff !important;
 }
 
 .border-primary {
@@ -376,8 +377,8 @@ a:hover {
     border-radius: 15px;
     padding: 1.5rem;
     margin-bottom: 1rem;
-    border: 2px solid var(--primary-color);
-    box-shadow: 0 2px 8px rgba(251, 207, 0, 0.2);
+    border: 2px solid rgba(14, 165, 233, 0.35);
+    box-shadow: 0 2px 8px rgba(14, 165, 233, 0.2);
 }
 
 .stats-card .stats-number {
@@ -446,7 +447,7 @@ a:hover {
 }
 
 ::-webkit-scrollbar-thumb {
-    background: var(--primary-color);
+    background: var(--primary-dark);
     border-radius: 10px;
 }
 
@@ -491,7 +492,7 @@ a:hover {
 }
 
 .pagination .page-link:hover {
-    background-color: rgba(251, 207, 0, 0.15);
+    background-color: rgba(14, 165, 233, 0.15);
     border-color: var(--primary-color);
     color: var(--secondary-color);
 }

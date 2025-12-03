@@ -70,8 +70,8 @@ except Exception:
 
 # Créer l'application FastAPI
 app = FastAPI(
-    title="POWERCLASSS - Gestion de Stock",
-    description="Application de gestion de stock et facturation avec FastAPI et Bootstrap",
+    title="Nitek - Gestion de Stock",
+    description="Boutique Nitek · Gestion de stock et facturation (FastAPI + Bootstrap)",
     version="1.0.0"
 )
 
@@ -92,6 +92,64 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# --- App-level gate (restrict access) ---
+# Controls:
+# - ALLOW_LOCAL_ONLY: if 'true', only allow requests from localhost/127.0.0.1
+# - ALLOWED_IPS: comma-separated list of additional client IPs to allow
+# - ALLOWED_HOSTS_EXTRA: comma-separated list of Host headers to allow (in addition to localhost)
+# - ACCESS_GATE_TOKEN: if set, require header 'X-Nitek-Gate' to match this token
+ALLOW_LOCAL_ONLY = os.getenv("ALLOW_LOCAL_ONLY", "false").lower() == "true"
+ALLOWED_IPS = {x.strip() for x in (os.getenv("ALLOWED_IPS", "").split(",") if os.getenv("ALLOWED_IPS") else []) if x.strip()}
+ALLOWED_HOSTS_EXTRA = {x.strip().lower() for x in (os.getenv("ALLOWED_HOSTS_EXTRA", "").split(",") if os.getenv("ALLOWED_HOSTS_EXTRA") else []) if x.strip()}
+ACCESS_GATE_TOKEN = os.getenv("ACCESS_GATE_TOKEN", "")
+
+LOCAL_IPS = {"127.0.0.1", "::1", "localhost"}
+LOCAL_HOST_PREFIXES = ("localhost:", "127.0.0.1:")
+
+@app.middleware("http")
+async def access_gate_middleware(request, call_next):
+    try:
+        path = request.url.path or ""
+        # Always allow health/version and static/favicon
+        if path in {"/api", "/__live/version"} or path.startswith("/static/") or path == "/favicon.ico":
+            return await call_next(request)
+
+        # Host/IP checks
+        host_hdr = (request.headers.get("host", "") or "").lower()
+        client_ip = getattr(getattr(request, "client", None), "host", None) or ""
+        # X-Forwarded-For first IP (if any)
+        xff = request.headers.get("x-forwarded-for")
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                client_ip = first
+
+        # Enforce local-only if requested
+        if ALLOW_LOCAL_ONLY:
+            host_ok = host_hdr.startswith(LOCAL_HOST_PREFIXES) or host_hdr in {"localhost", "127.0.0.1"}
+            ip_ok = client_ip in LOCAL_IPS
+            if not (host_ok and ip_ok):
+                return HTMLResponse("<h3>403 - Accès restreint à cette machine</h3>", status_code=403)
+
+        # Allow explicit extra IPs/hosts
+        if ALLOWED_IPS or ALLOWED_HOSTS_EXTRA:
+            if client_ip in ALLOWED_IPS or host_hdr in ALLOWED_HOSTS_EXTRA:
+                pass
+            else:
+                # If local-only is off but allowlists provided, enforce allowlists
+                if not ALLOW_LOCAL_ONLY:
+                    return HTMLResponse("<h3>403 - Accès non autorisé</h3>", status_code=403)
+
+        # Optional header token
+        if ACCESS_GATE_TOKEN:
+            provided = request.headers.get("X-Nitek-Gate")
+            if not provided or provided != ACCESS_GATE_TOKEN:
+                return HTMLResponse("<h3>403 - Jeton d'accès requis</h3>", status_code=403)
+    except Exception:
+        # Fail safe: deny on unexpected errors
+        return HTMLResponse("<h3>403 - Accès refusé</h3>", status_code=403)
+    return await call_next(request)
 
 # (Optionnel) Middleware proxy enlevé pour compatibilité starlette; la baseURL côté frontend force déjà HTTPS
 
@@ -217,6 +275,7 @@ def _normalize_logo(logo_value: str | None) -> str | None:
         return s
     except Exception:
         return logo_value
+
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 # Inclure les routers API de l'application de gestion
@@ -243,19 +302,22 @@ app.include_router(daily_requests.router)
 app.include_router(daily_sales.router)
 app.include_router(google_sheets.router)
 
-# Inclure les routers API de la boutique en ligne (API publique)
-from boutique.backend.routers import (
-    products_router,
-    customers_router,
-    cart_router,
-    orders_router,
-    payments_router
-)
-app.include_router(products_router)
-app.include_router(customers_router)
-app.include_router(cart_router)
-app.include_router(orders_router)
-app.include_router(payments_router)
+try:
+    if os.getenv("ENABLE_BOUTIQUE", "false").lower() == "true":
+        from boutique.backend.routers import (
+            products_router,
+            customers_router,
+            cart_router,
+            orders_router,
+            payments_router
+        )
+        app.include_router(products_router)
+        app.include_router(customers_router)
+        app.include_router(cart_router)
+        app.include_router(orders_router)
+        app.include_router(payments_router)
+except Exception:
+    pass
 
 # Route pour le favicon
 @app.get("/favicon.ico")
@@ -266,7 +328,7 @@ async def favicon():
 @app.get("/api")
 async def api_status():
     return {
-        "message": "API POWERCLASSS",
+        "message": "API Nitek",
         "status": "running",
         "version": "1.0.0",
         "framework": "FastAPI"

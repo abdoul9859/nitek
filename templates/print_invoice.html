@@ -8,10 +8,10 @@
         @import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,wght@0,300..900;1,300..900&display=swap');
 
         :root {
-            --yellow: #FBCF00;
-            --black: #000000;
-            --gray: #666666;
-            --light-gray: #f5f5f5;
+            --yellow: #0ea5e9; /* primary brand blue */
+            --black: #0b1324;
+            --gray: #4b5563;
+            --light-gray: #f0f7ff;
         }
 
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -26,7 +26,7 @@
 
         .no-print { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; z-index: 1000; }
         .no-print button { padding: 10px 20px; border: none; border-radius: 4px; font-weight: 600; cursor: pointer; font-size: 14px; }
-        .btn-print { background-color: var(--yellow); color: var(--black); }
+        .btn-print { background-color: var(--yellow); color: white; }
         .btn-return { background-color: var(--black); color: white; }
 
         @media print {
@@ -100,7 +100,7 @@
 
     <div class="invoice-page">
         {% set _logo = settings.logo or settings.logo_path %}
-        <div class="logo-brand">{% if _logo %}<img src="{{ _logo }}" alt="Logo">{% else %}POWERCLASSS{% endif %}</div>
+        <div class="logo-brand">{% if _logo %}<img src="{{ _logo }}" alt="Logo">{% else %}NITEK{% endif %}</div>
 
         <div class="content-grid">
             <div class="sidebar-left">
@@ -202,17 +202,17 @@
         </div>
 
         <div class="footer">
-            <div class="footer-item"><strong>YouTube</strong> @PowerClasss</div>
-            <div class="footer-item"><strong>Instagram</strong> @power.classs</div>
-            <div class="footer-item"><strong>TikTok</strong> @power.classs</div>
-            <div class="footer-item"><strong>SnapChat</strong> powerclasss</div>
-            <div class="footer-item"><strong>WhatsApp</strong> {{ settings.phone or '+221 77 299 04 04' }}</div>
-            <div class="footer-item"><strong>X</strong> powerclasss</div>
-            <div class="footer-item"><strong>Facebook</strong> PowerClasss</div>
-            <div class="footer-item"><strong>iThreads</strong> @power.classs</div>
-            <div class="footer-item"><strong>Telegram</strong> powerclasss</div>
-            <div class="footer-item"><strong>Pinterest</strong> powerclasss</div>
-            <div class="footer-item"><strong>LinkedIn</strong> powerclasss</div>
+            <div class="footer-item"><strong>YouTube</strong> @Nitek</div>
+            <div class="footer-item"><strong>Instagram</strong> @nitek</div>
+            <div class="footer-item"><strong>TikTok</strong> @nitek</div>
+            <div class="footer-item"><strong>SnapChat</strong> nitek</div>
+            <div class="footer-item"><strong>WhatsApp</strong> {{ settings.phone or '+221 77 000 00 00' }}</div>
+            <div class="footer-item"><strong>X</strong> nitek</div>
+            <div class="footer-item"><strong>Facebook</strong> Nitek</div>
+            <div class="footer-item"><strong>Threads</strong> @nitek</div>
+            <div class="footer-item"><strong>Telegram</strong> nitek</div>
+            <div class="footer-item"><strong>Pinterest</strong> nitek</div>
+            <div class="footer-item"><strong>LinkedIn</strong> Nitek</div>
         </div>
     </div>
 

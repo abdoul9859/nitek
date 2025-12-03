@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {% set _gs = global_settings or {} %}
     {% set _comp = _gs.company if _gs.company is defined else {} %}
-    {% set _app_name = _gs.name or _gs.company_name or (_comp.companyName if _comp is defined else None) or (_comp.name if _comp is defined else None) or 'POWERCLASSS' %}
+    {% set _app_name = _gs.name or _gs.company_name or (_comp.companyName if _comp is defined else None) or (_comp.name if _comp is defined else None) or 'Nitek' %}
     <title>{% block title %}{{ _app_name }}{% endblock %}</title>
     {% set _favicon = _gs.favicon if (_gs is defined and _gs.favicon) else None %}
     {% if _favicon %}
@@ -80,7 +80,7 @@
 </head>
 <body id="app-body">
     <!-- Navigation -->
-    <nav class="navbar navbar-expand-lg navbar-dark fixed-top" style="background-color: #000000; border-bottom: 3px solid #FBCF00;">
+    <nav class="navbar navbar-expand-lg navbar-light fixed-top" style="background-color: #0ea5e9; border-bottom: 3px solid #0284c7;">
         <div class="container app-container px-3 px-lg-5">
             <a class="navbar-brand fw-bold d-flex align-items-center gap-2" href="/">
                 {% set _logo_global = (global_settings.logo or global_settings.logo_path) if global_settings is defined else None %}

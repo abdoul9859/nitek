@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Script de démarrage pour l'application POWERCLASSS
+Script de démarrage pour l'application Nitek
 """
 
 import uvicorn
@@ -14,7 +14,7 @@ sys.path.insert(0, str(root_dir))
 
 def main():
     """Démarrer l'application FastAPI"""
-    print("🚀 Démarrage de POWERCLASSS - Gestion de Stock")
+    print("🚀 Démarrage de Nitek - Boutique")
     print("=" * 50)
     
     # Configuration
