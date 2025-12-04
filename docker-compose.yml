@@ -7,7 +7,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: powerclasss_app
+    container_name: nitek_app
     env_file:
       - .env
     environment:
@@ -16,7 +16,7 @@ services:
       HOST: 0.0.0.0
       PORT: "8000"
       RELOAD: "false"
-      INIT_DB_ON_STARTUP: "true"
+      INIT_DB_ON_STARTUP: "false"
       SEED_DEFAULT_DATA: "true"
       ENABLE_MIGRATIONS_WORKER: "false"
       GOOGLE_SHEETS_CREDENTIALS_PATH: /app/credentials/symbolic-folio-470422-v3-71562b79a03f.json
@@ -25,7 +25,7 @@ services:
       GOOGLE_SHEETS_AUTO_SYNC: "true"
       # Debt reminder / Twilio will be injected from .env via env_file above
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8001:8000"
     volumes:
       - ./static/uploads:/app/static/uploads
       - ./logs:/app/logs

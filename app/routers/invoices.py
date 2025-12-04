@@ -80,6 +80,20 @@ def _next_invoice_number(db: Session, prefix: Optional[str] = None) -> str:
             return candidate
         next_seq += 1
 
+@router.get("/next-number")
+async def get_next_invoice_number(
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """Retourne le prochain numéro de facture disponible (FAC-####).
+    Placé avant la route dynamique '/{invoice_id}' pour éviter un 422 dû à la résolution de chemin.
+    """
+    try:
+        return {"invoice_number": _next_invoice_number(db)}
+    except Exception as e:
+        logging.error(f"Erreur get_next_invoice_number: {e}")
+        raise HTTPException(status_code=500, detail="Erreur serveur")
+
 @router.get("/", response_model=List[InvoiceResponse])
 async def list_invoices(
     skip: int = 0,
@@ -409,7 +423,8 @@ async def create_invoice(
             remaining_amount=remaining_amount,
             notes=invoice_data.notes,
             show_tax=invoice_data.show_tax,
-            price_display=invoice_data.price_display
+            price_display=invoice_data.price_display,
+            status="en attente"
         )
         
         db.add(db_invoice)
@@ -1049,17 +1064,7 @@ def _recompute_invoice_payment_status(invoice: Invoice, db: Session) -> None:
     else:
         invoice.status = "en attente"
 
-@router.get("/next-number")
-async def get_next_invoice_number(
-    db: Session = Depends(get_db),
-    current_user = Depends(get_current_user)
-):
-    """Retourne le prochain numéro de facture disponible (FAC-####)."""
-    try:
-        return {"invoice_number": _next_invoice_number(db)}
-    except Exception as e:
-        logging.error(f"Erreur get_next_invoice_number: {e}")
-        raise HTTPException(status_code=500, detail="Erreur serveur")
+# REMOVED duplicate get_next_invoice_number defined earlier to prevent conflicts
 
 @router.post("/{invoice_id}/payments")
 async def add_payment(
@@ -1099,6 +1104,8 @@ async def add_payment(
         invoice.remaining_amount = remaining - amount_dec
 
         # Mettre à jour le statut de façon cohérente avec tous les paiements
+        # IMPORTANT: flush avant le recalcul pour que la requête voie le nouveau paiement
+        db.flush()
         _recompute_invoice_payment_status(invoice, db)
         
         db.commit()

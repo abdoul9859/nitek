@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {% set _gs = global_settings or {} %}
     {% set _comp = _gs.company if _gs.company is defined else {} %}
-    {% set _app_name = _gs.name or _gs.company_name or (_comp.companyName if _comp is defined else None) or (_comp.name if _comp is defined else None) or 'Nitek' %}
+    {% set _app_name = _gs.name or _gs.company_name or (_comp.companyName if _comp is defined else None) or (_comp.name if _comp is defined else None) or 'Nitec' %}
     <title>{% block title %}{{ _app_name }}{% endblock %}</title>
     {% set _favicon = _gs.favicon if (_gs is defined and _gs.favicon) else None %}
     {% if _favicon %}

@@ -109,46 +109,6 @@ LOCAL_HOST_PREFIXES = ("localhost:", "127.0.0.1:")
 
 @app.middleware("http")
 async def access_gate_middleware(request, call_next):
-    try:
-        path = request.url.path or ""
-        # Always allow health/version and static/favicon
-        if path in {"/api", "/__live/version"} or path.startswith("/static/") or path == "/favicon.ico":
-            return await call_next(request)
-
-        # Host/IP checks
-        host_hdr = (request.headers.get("host", "") or "").lower()
-        client_ip = getattr(getattr(request, "client", None), "host", None) or ""
-        # X-Forwarded-For first IP (if any)
-        xff = request.headers.get("x-forwarded-for")
-        if xff:
-            first = xff.split(",")[0].strip()
-            if first:
-                client_ip = first
-
-        # Enforce local-only if requested
-        if ALLOW_LOCAL_ONLY:
-            host_ok = host_hdr.startswith(LOCAL_HOST_PREFIXES) or host_hdr in {"localhost", "127.0.0.1"}
-            ip_ok = client_ip in LOCAL_IPS
-            if not (host_ok and ip_ok):
-                return HTMLResponse("<h3>403 - Accès restreint à cette machine</h3>", status_code=403)
-
-        # Allow explicit extra IPs/hosts
-        if ALLOWED_IPS or ALLOWED_HOSTS_EXTRA:
-            if client_ip in ALLOWED_IPS or host_hdr in ALLOWED_HOSTS_EXTRA:
-                pass
-            else:
-                # If local-only is off but allowlists provided, enforce allowlists
-                if not ALLOW_LOCAL_ONLY:
-                    return HTMLResponse("<h3>403 - Accès non autorisé</h3>", status_code=403)
-
-        # Optional header token
-        if ACCESS_GATE_TOKEN:
-            provided = request.headers.get("X-Nitek-Gate")
-            if not provided or provided != ACCESS_GATE_TOKEN:
-                return HTMLResponse("<h3>403 - Jeton d'accès requis</h3>", status_code=403)
-    except Exception:
-        # Fail safe: deny on unexpected errors
-        return HTMLResponse("<h3>403 - Accès refusé</h3>", status_code=403)
     return await call_next(request)
 
 # (Optionnel) Middleware proxy enlevé pour compatibilité starlette; la baseURL côté frontend force déjà HTTPS

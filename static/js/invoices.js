@@ -39,6 +39,19 @@ function computeAvailableStock(product) {
     }
 }
 
+// Nettoyage des backdrops Bootstrap restants lorsque aucun modal n'est visible
+function cleanupModalBackdrops() {
+    try {
+        const anyShown = document.querySelector('.modal.show');
+        if (!anyShown) {
+            document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
+            document.body.classList.remove('modal-open');
+            try { document.body.style.removeProperty('overflow'); } catch(e) {}
+            try { document.body.style.removeProperty('padding-right'); } catch(e) {}
+        }
+    } catch (e) { /* ignore */ }
+}
+
 async function resetInvoicePaymentsFromDetail(invoiceId) {
     try {
         if (!invoiceId) return;
@@ -151,6 +164,13 @@ document.addEventListener('DOMContentLoaded', function() {
             }, 200);
         }
     } catch (e) {}
+
+    // Nettoyage global des backdrops Bootstrap après fermeture d'un modal
+    try {
+        document.addEventListener('hidden.bs.modal', () => {
+            cleanupModalBackdrops();
+        });
+    } catch (e) { /* ignore */ }
 });
 
 function setupEventListeners() {
@@ -1040,6 +1060,20 @@ function openInvoiceModal() {
         if (taxSwitch) taxSwitch.checked = true;
         if (taxRateInput) taxRateInput.value = 18;
         
+        // Reset paiement immédiat
+        try {
+            const paySwitch = document.getElementById('paymentNowSwitch');
+            const payFields = document.getElementById('paymentNowFields');
+            const payAmount = document.getElementById('paymentNowAmount');
+            const payMethod = document.getElementById('paymentNowMethod');
+            const payRef = document.getElementById('paymentNowRef');
+            if (paySwitch) paySwitch.checked = false;
+            if (payFields) payFields.style.display = 'none';
+            if (payAmount) payAmount.value = '';
+            if (payMethod) payMethod.value = 'CASH';
+            if (payRef) payRef.value = '';
+        } catch(e) {}
+        
         // Ensure listeners are bound in case modal was created after initial setup
         setupTaxControls();
         calculateTotals();
@@ -1582,6 +1616,12 @@ function calculateTotals() {
 // Sauvegarder une facture
 async function saveInvoice(status) {
     try {
+        // UI lock: prevent double submit and indicate progress
+        const modalEl = document.getElementById('invoiceModal');
+        const footerButtons = modalEl ? modalEl.querySelectorAll('.modal-footer button, .modal-footer a') : [];
+        const prevStates = [];
+        footerButtons.forEach(btn => { prevStates.push([btn, btn.disabled, btn.innerHTML]); btn.disabled = true; });
+        document.body.style.cursor = 'wait';
         const invoiceData = {
             invoice_number: document.getElementById('invoiceNumber').value,
             client_id: parseInt(document.getElementById('clientSelect').value),
@@ -1690,6 +1730,12 @@ async function saveInvoice(status) {
             throw new Error(msg);
         }
 
+        // Close the modal immediately after the main save succeeds for a snappy UX
+        try {
+            const modal = bootstrap.Modal.getInstance(modalEl) || new bootstrap.Modal(modalEl);
+            modal.hide();
+        } catch (e) { /* ignore */ }
+
         // Attacher meta IMEIs dans notes pour l'aperçu
         try {
             const serialsMeta = invoiceItems
@@ -1706,34 +1752,52 @@ async function saveInvoice(status) {
             }
         } catch(e) {}
 
-        // Paiement immédiat si demandé
+        // Paiement immédiat si demandé: le modal est déjà fermé, mais on ATTEND le POST paiement
+        // afin que le statut soit correct avant d'actualiser la liste.
         const doPay = document.getElementById('paymentNowSwitch')?.checked;
         if (doPay) {
-            try {
-                const inv = responseData || {};
-                const invId = inv.invoice_id || inv.id || document.getElementById('invoiceId').value;
-await axios.post(`/api/invoices/${invId || ''}/payments`, {
-                    amount: Math.round(parseFloat(document.getElementById('paymentNowAmount').value || '0')),
-                    payment_method: document.getElementById('paymentNowMethod').value,
-                    reference: document.getElementById('paymentNowRef').value || null
-                });
-            } catch (e) { /* ignore payment error but continue */ }
+            const inv = responseData || {};
+            const invId = inv.invoice_id || inv.id || document.getElementById('invoiceId').value;
+            const paymentAmount = Math.round(parseFloat(document.getElementById('paymentNowAmount').value || '0'));
+            const paymentMethod = document.getElementById('paymentNowMethod')?.value;
+            
+            console.log('Paiement immédiat:', { invId, paymentAmount, paymentMethod });
+            
+            if (invId && paymentAmount > 0 && paymentMethod) {
+                try {
+                    const paymentResponse = await axios.post(`/api/invoices/${invId}/payments`, {
+                        amount: paymentAmount,
+                        payment_method: paymentMethod,
+                        reference: document.getElementById('paymentNowRef')?.value || null
+                    });
+                    console.log('Paiement enregistré:', paymentResponse.data);
+                } catch (e) {
+                    console.error('Erreur lors de l\'enregistrement du paiement:', e);
+                    showWarning('La facture a été créée mais le paiement n\'a pas pu être enregistré');
+                }
+            } else {
+                console.warn('Paiement immédiat ignoré - données manquantes:', { invId, paymentAmount, paymentMethod });
+            }
         }
 
-        // Fermer le modal
-        const modal = bootstrap.Modal.getInstance(document.getElementById('invoiceModal'));
-        modal.hide();
-
-        // Recharger la liste + rafraîchir produits/variantes pour refléter les ventes
-        await loadInvoices();
-        await loadStats();
-        await loadProducts();
+        // Rafraîchir maintenant (après paiement si applicable) pour refléter le bon statut
+        try { await loadInvoices(); } catch(e) {}
+        try { await loadStats(); } catch(e) {}
+        try { await loadProducts(); } catch(e) {}
         
         showSuccess(invoiceId ? 'Facture modifiée avec succès' : 'Facture créée avec succès');
-        
+        // Unlock UI quickly after scheduling background tasks
+        prevStates.forEach(([btn, prevDisabled, prevHtml]) => { try { btn.disabled = prevDisabled; if (prevHtml !== undefined) btn.innerHTML = prevHtml; } catch(e){} });
+        document.body.style.cursor = '';
     } catch (error) {
         console.error('Erreur lors de la sauvegarde:', error);
         showError(error.message || 'Erreur lors de la sauvegarde de la facture');
+    } finally {
+        // Ensure UI unlock in case of error
+        const modalEl = document.getElementById('invoiceModal');
+        const footerButtons = modalEl ? modalEl.querySelectorAll('.modal-footer button, .modal-footer a') : [];
+        footerButtons.forEach(btn => { try { btn.disabled = false; } catch(e){} });
+        document.body.style.cursor = '';
     }
 }
 
@@ -1964,7 +2028,15 @@ async function loadInvoiceDetail(invoiceId) {
 
     body.innerHTML = `
         <div class="mb-2"><strong>Numéro:</strong> ${escapeHtml(inv.invoice_number)}</div>
-        <div class="mb-2"><strong>Client:</strong> ${escapeHtml(client ? client.name : (inv.client_name || '-'))}</div>
+        <div class="mb-2"><strong>Client:</strong> ${(() => {
+            try {
+                const name = escapeHtml(client ? client.name : (inv.client_name || '-'));
+                if (inv.client_id) {
+                    return `<a href="/clients/detail?id=${inv.client_id}" class="text-decoration-none">${name}</a>`;
+                }
+                return name;
+            } catch (e) { return escapeHtml(inv.client_name || '-'); }
+        })()}</div>
         <div class="mb-2"><strong>Date:</strong> ${inv.date ? formatDate(inv.date) : '-'}</div>
         <div class="mb-2"><strong>Échéance:</strong> ${inv.due_date ? formatDate(inv.due_date) : '-'}</div>
         ${(inv.payments && inv.payments.length) ? `
@@ -2066,7 +2138,10 @@ async function deletePaymentFromInvoiceDetail(paymentId, invoiceId) {
         if (!confirm('Supprimer ce paiement ?')) return;
         await axios.delete(`/api/invoices/${invoiceId}/payments/${paymentId}`);
         showSuccess('Paiement supprimé');
+        // Rafraîchir le modal de détail ET la liste pour refléter le nouveau statut
         await loadInvoiceDetail(invoiceId);
+        await loadInvoices();
+        await loadStats();
     } catch (error) {
         console.error('Erreur suppression paiement:', error);
         showError(error?.response?.data?.detail || 'Erreur lors de la suppression du paiement');
@@ -2308,9 +2383,22 @@ async function savePayment() {
             return;
         }
 
+        // Conserver l'heure de l'enregistrement (HH:mm:ss) avec la date choisie
+        let paymentDateTime = null;
+        try {
+            if (paymentData.payment_date) {
+                const now = new Date();
+                const hh = String(now.getHours()).padStart(2, '0');
+                const mm = String(now.getMinutes()).padStart(2, '0');
+                const ss = String(now.getSeconds()).padStart(2, '0');
+                paymentDateTime = `${paymentData.payment_date}T${hh}:${mm}:${ss}`;
+            }
+        } catch(e) { paymentDateTime = `${paymentData.payment_date}T00:00:00`; }
+
         const { data: payRes } = await axios.post(`/api/invoices/${paymentData.invoice_id}/payments`, {
             amount: paymentData.amount,
             payment_method: paymentData.payment_method,
+            payment_date: paymentDateTime,
             reference: paymentData.reference,
             notes: paymentData.notes
         });
