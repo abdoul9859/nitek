@@ -37,3 +37,12 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+    networks:
+      - default
+      - n8n_network
+
+
+networks:
+  n8n_network:
+    external: true
+    name: n8n_n8n_network

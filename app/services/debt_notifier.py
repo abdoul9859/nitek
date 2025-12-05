@@ -6,6 +6,7 @@ import smtplib
 from email.mime.text import MIMEText
 from typing import Optional
 import base64
+import json
 from urllib import request as _urlrequest
 from urllib import parse as _urlparse
 
@@ -149,7 +150,8 @@ class DebtNotifier:
         lines.append("\nMerci de régulariser votre situation dans les meilleurs délais.")
         body = "\n".join(lines)
 
-        channel = os.getenv("DEBT_REMINDER_CHANNEL", "log").lower()
+        channel = (os.getenv("DEBT_REMINDER_CHANNEL", "log") or "log").strip().lower()
+        print(f"[DebtNotifier] DEBUG: channel='{channel}' dry_run={self._dry_run} client_id={client_id}")
         if self._dry_run:
             print(f"[DebtNotifier] DRY-RUN would send to client_id={client_id} ({cl.email or cl.phone}):\n{body}")
             self._mark_sent(db, client_id)
@@ -157,7 +159,20 @@ class DebtNotifier:
         if channel == "email" and cl.email and os.getenv("SMTP_HOST"):
             self._send_email(cl.email, subject, body)
             self._mark_sent(db, client_id)
+        elif channel == "whatsapp":
+            # Utiliser n8n + WhatsApp
+            to_phone = (cl.phone or '').strip()
+            to_phone = self._normalize_phone(to_phone)
+            if not to_phone:
+                print(f"[DebtNotifier] No phone for client_id={client_id}, cannot send WhatsApp")
+                return
+            ok = self._send_whatsapp_n8n(to_phone, body, client_id)
+            if ok:
+                self._mark_sent(db, client_id)
+            else:
+                print(f"[DebtNotifier] Failed to send WhatsApp to {to_phone} (client_id={client_id})")
         elif channel == "sms":
+            # Garder Twilio comme fallback
             to_phone = (cl.phone or '').strip()
             to_phone = self._normalize_phone(to_phone)
             if not to_phone:
@@ -231,6 +246,47 @@ class DebtNotifier:
                 return ok
         except Exception as e:
             print(f"[DebtNotifier] Twilio SMS error: {e}")
+            return False
+
+
+    def _send_whatsapp_n8n(self, to_phone: str, body: str, client_id: int = None) -> bool:
+        """Send WhatsApp message via n8n webhook. Returns True if successful."""
+        webhook_url = os.getenv("N8N_WEBHOOK_URL")
+        if not webhook_url:
+            print("[DebtNotifier] N8N_WEBHOOK_URL not configured")
+            return False
+        
+        to_norm = self._normalize_phone(to_phone)
+        if not to_norm:
+            print(f"[DebtNotifier] Cannot normalize phone: {to_phone}")
+            return False
+        
+        payload = {
+            'phone': to_norm,
+            'message': body,
+            'client_id': client_id,
+            'app': os.getenv('APP_NAME', 'app'),
+            'timestamp': datetime.now().isoformat()
+        }
+        
+        try:
+            data_bytes = json.dumps(payload).encode('utf-8')
+            req = _urlrequest.Request(webhook_url, data=data_bytes, method='POST')
+            req.add_header('Content-Type', 'application/json')
+            
+            webhook_token = os.getenv("N8N_WEBHOOK_TOKEN")
+            if webhook_token:
+                req.add_header('Authorization', f'Bearer {webhook_token}')
+            
+            with _urlrequest.urlopen(req, timeout=15) as resp:
+                ok = 200 <= resp.status < 300
+                if ok:
+                    print(f"[DebtNotifier] WhatsApp sent via n8n to {to_norm}")
+                else:
+                    print(f"[DebtNotifier] n8n webhook non-2xx status: {resp.status}")
+                return ok
+        except Exception as e:
+            print(f"[DebtNotifier] n8n webhook error: {e}")
             return False
 
     def _normalize_phone(self, raw: str) -> Optional[str]:

@@ -108,7 +108,7 @@ class ClientResponse(BaseModel):
     address: Optional[str]
     city: Optional[str]
     postal_code: Optional[str]
-    country: str
+    country: Optional[str] = None
     tax_number: Optional[str]
     notes: Optional[str]
     created_at: Optional[datetime] = None

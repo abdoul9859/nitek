@@ -1,17 +1,17 @@
 /* Styles personnalisés pour Nitek (thème bleu clair) */
 
 :root {
-    --primary-color: #0ea5e9; /* Bleu ciel */
-    --primary-dark: #0284c7; /* Bleu plus foncé pour hover */
-    --secondary-color: #0c4a6e; /* Bleu foncé pour contrastes */
+    --primary-color: #005A81; /* Bleu demandé */
+    --primary-dark: #004561; /* Variante plus foncée */
+    --secondary-color: #00354A; /* Très foncé pour contrastes */
     --success-color: #16a34a;
     --info-color: #38bdf8;
     --warning-color: #f59e0b;
     --danger-color: #ef4444;
-    --light-color: #f0f7ff; /* fond bleu très léger */
+    --light-color: #f0f7ff; /* fond très léger */
     --dark-color: #0b1324;
-    --text-on-yellow: #ffffff; /* conservé pour compat compatibilité */
-    --accent-yellow: #38bdf8; /* utilisé par quelques ombres */
+    --text-on-yellow: #ffffff;
+    --accent-yellow: #38bdf8;
 }
 
 body {
@@ -81,7 +81,7 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 }
 
 .navbar-nav .dropdown-menu {
-    background-color: #0ea5e9;
+    background-color: var(--primary-color);
     border: 1px solid var(--primary-dark);
     font-family: 'Anybody', sans-serif;
 }
@@ -155,13 +155,14 @@ h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
 
 .btn-outline-primary {
     border-color: var(--primary-color);
-    color: var(--primary-color);
+    color: #ffffff;
+    background: var(--primary-color);
 }
 
 .btn-outline-primary:hover {
-    background: var(--primary-color);
-    border-color: var(--primary-color);
-    color: var(--text-on-yellow);
+    background: var(--primary-dark);
+    border-color: var(--primary-dark);
+    color: #ffffff;
 }
 
 .btn-dark {
