@@ -142,7 +142,7 @@ class DebtNotifier:
                 dd_s = dd.strftime("%Y-%m-%d") if hasattr(dd, 'strftime') else str(dd)
                 lines.append(f" - Facture {inv['invoice_number']} • Échéance: {dd_s} • Restant: {inv['remaining']:.0f} XOF")
         if data.get("manual"):
-            lines.append("\nCréances manuelles en retard:")
+            lines.append("\nCréances en retard:")
             for d in data["manual"]:
                 dd = d.get("due_date")
                 dd_s = dd.strftime("%Y-%m-%d") if hasattr(dd, 'strftime') else str(dd)
