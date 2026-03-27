@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, and_, or_, case
+from sqlalchemy.exc import OperationalError
 from typing import Optional
 from datetime import datetime, timedelta, date
 from functools import lru_cache
@@ -10,9 +11,9 @@ import logging
 from ..database import get_db, User
 from ..database import (
     Invoice, InvoiceItem, InvoicePayment, Quotation, Product, ProductVariant,
-    Client, StockMovement, SupplierInvoice, SupplierInvoicePayment
+    Client, StockMovement, SupplierInvoice, SupplierInvoicePayment,
+    BankTransaction, DailyPurchase, CashClosure
 )
-from ..database import DailyPurchase
 from ..auth import get_current_user
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -53,7 +54,7 @@ async def get_dashboard_stats(
     en une seule requête avec cache de 30 secondes
     """
     try:
-        cache_key = _get_cache_key("dashboard_stats", date.today().isoformat())
+        cache_key = _get_cache_key("dashboard_stats", datetime.now().astimezone().date().isoformat())
         
         # Si force_refresh est demandé, vider le cache
         if force_refresh:
@@ -61,8 +62,8 @@ async def get_dashboard_stats(
             _cache.clear()
         
         def compute_stats():
-            today = date.today()
-            now = datetime.now()
+            now = datetime.now().astimezone()
+            today = now.date()
             
             # Calculs optimisés en une seule session DB
             
@@ -95,12 +96,10 @@ async def get_dashboard_stats(
                 Invoice.status.in_(pending_statuses)
             ).scalar() or 0
             
-            # Chiffre d'affaires mensuel (factures payées)
-            paid_statuses = ["payée", "PAID"]
-            monthly_revenue_gross = db.query(func.coalesce(func.sum(Invoice.total), 0)).filter(
-                func.extract('month', Invoice.date) == today.month,
-                func.extract('year', Invoice.date) == today.year,
-                Invoice.status.in_(paid_statuses)
+            # Chiffre d'affaires mensuel (basé sur les paiements reçus, incluant paiements partiels)
+            monthly_revenue_gross = db.query(func.coalesce(func.sum(InvoicePayment.amount), 0)).filter(
+                func.extract('month', InvoicePayment.payment_date) == today.month,
+                func.extract('year', InvoicePayment.payment_date) == today.year
             ).scalar() or 0
             # Achats quotidiens du mois (par date ou created_at)
             monthly_purchases = db.query(func.coalesce(func.sum(DailyPurchase.amount), 0)).filter(
@@ -142,15 +141,17 @@ async def get_dashboard_stats(
             since_30 = now - timedelta(days=30)
             since_90 = now - timedelta(days=90)
             
+            # Statuts de factures payées
+            paid_statuses = ["payée", "PAID", "Payée", "PAYÉE"]
+            
             # Panier moyen (30 jours)
             paid_invoices_30d = db.query(Invoice).filter(
                 Invoice.date >= since_30.date(),
                 Invoice.status.in_(paid_statuses)
             )
             num_invoices_30d = paid_invoices_30d.count()
-            total_revenue_30d_gross = db.query(func.coalesce(func.sum(Invoice.total), 0)).filter(
-                Invoice.date >= since_30.date(),
-                Invoice.status.in_(paid_statuses)
+            total_revenue_30d_gross = db.query(func.coalesce(func.sum(InvoicePayment.amount), 0)).filter(
+                InvoicePayment.payment_date >= since_30
             ).scalar() or 0
             purchases_30d = db.query(func.coalesce(func.sum(DailyPurchase.amount), 0)).filter(
                 or_(DailyPurchase.date >= since_30.date(), func.date(DailyPurchase.created_at) >= since_30.date())
@@ -216,7 +217,7 @@ async def get_dashboard_stats(
                 InvoicePayment.payment_method,
                 func.coalesce(func.sum(InvoicePayment.amount), 0).label("amount")
             ).filter(
-                InvoicePayment.payment_date >= since_30.date()
+                InvoicePayment.payment_date >= since_30
             ).group_by(
                 InvoicePayment.payment_method
             ).order_by(
@@ -227,6 +228,52 @@ async def get_dashboard_stats(
                 {"method": method or "Non spécifié", "amount": float(amount or 0)}
                 for method, amount in payment_methods
             ]
+            
+            # === STATS CAISSE DU JOUR (pour admins) ===
+            today_start = datetime.combine(today, datetime.min.time())
+            today_end = datetime.combine(today, datetime.max.time())
+            
+            # Paiements reçus aujourd'hui
+            today_payments = db.query(func.coalesce(func.sum(InvoicePayment.amount), 0)).filter(
+                func.date(InvoicePayment.payment_date) == today
+            ).scalar() or 0
+            
+            # Entrées bancaires du jour
+            today_bank_entries = db.query(func.coalesce(func.sum(BankTransaction.amount), 0)).filter(
+                func.date(BankTransaction.date) == today,
+                BankTransaction.type == "entry"
+            ).scalar() or 0
+            
+            # Sorties bancaires du jour
+            today_bank_exits = db.query(func.coalesce(func.sum(BankTransaction.amount), 0)).filter(
+                func.date(BankTransaction.date) == today,
+                BankTransaction.type == "exit"
+            ).scalar() or 0
+            
+            # Achats quotidiens du jour
+            today_purchases = db.query(func.coalesce(func.sum(DailyPurchase.amount), 0)).filter(
+                func.date(DailyPurchase.date) == today
+            ).scalar() or 0
+            
+            # Solde théorique de caisse du jour
+            today_cash_balance = float(today_payments) + float(today_bank_entries) - float(today_bank_exits) - float(today_purchases)
+            
+            # Vérifier si la caisse a été fermée aujourd'hui
+            today_closure = None
+            try:
+                today_closure = db.query(CashClosure).filter(
+                    func.date(CashClosure.date) == today
+                ).first()
+            except OperationalError as e:
+                # SQLite DB without the cash_closures table yet (migration not applied)
+                logging.warning(f"cash_closures table missing; skipping cash closure status: {e}")
+            
+            cash_status = {
+                "is_closed": today_closure is not None,
+                "closed_at": today_closure.created_at.isoformat() if today_closure and today_closure.created_at else None,
+                "counted_total": float(today_closure.counted_total) if today_closure else None,
+                "difference": float(today_closure.difference) if today_closure else None
+            }
             
             return {
                 # Stats de base
@@ -251,18 +298,32 @@ async def get_dashboard_stats(
                 "payment_methods": payments_breakdown,
                 
                 # Meta
-                "cached_at": datetime.now().isoformat(),
+                "cached_at": datetime.now().astimezone().isoformat(),
                 "period_days": 30,
                 "purchases_30d": float(purchases_30d),
                 "revenue_30d_gross": float(total_revenue_30d_gross),
-                "supplier_payments_30d": float(supplier_payments_30d)
+                "supplier_payments_30d": float(supplier_payments_30d),
+                
+                # Caisse du jour (admin only)
+                "cash_register": {
+                    "today_payments": float(today_payments),
+                    "today_bank_entries": float(today_bank_entries),
+                    "today_bank_exits": float(today_bank_exits),
+                    "today_purchases": float(today_purchases),
+                    "today_balance": today_cash_balance,
+                    "status": cash_status
+                }
             }
         
         result = _get_cached_or_compute(cache_key, compute_stats)
         return result
         
     except Exception as e:
-        logging.error(f"Erreur dashboard stats: {e}")
+        import traceback
+        error_detail = str(e)
+        error_traceback = traceback.format_exc()
+        logging.error(f"Erreur dashboard stats: {error_detail}")
+        logging.error(f"Traceback: {error_traceback}")
         # Retourner des données par défaut en cas d'erreur
         return {
             "total_stock": 0,
@@ -278,7 +339,9 @@ async def get_dashboard_stats(
             "top_products": [],
             "payment_methods": [],
             "error": "Erreur lors du calcul des statistiques",
-            "cached_at": datetime.now().isoformat(),
+            "error_detail": error_detail,
+            "error_traceback": error_traceback,
+            "cached_at": datetime.now().astimezone().isoformat(),
             "period_days": 30
         }
 
@@ -454,22 +517,38 @@ async def get_sales_trend(
         cache_key = _get_cache_key("sales_trend", days)
 
         def compute_trend():
+            # On calcule le CA par jour à partir des paiements reçus (plus fiable que Invoice.total)
+            # et compatible SQLite/Postgres via func.date().
             today = date.today()
-            paid_statuses = ["payée", "PAID"]
+            start_day = today - timedelta(days=max(days - 1, 0))
 
-            # Calculer les ventes pour chaque jour
+            rows = (
+                db.query(
+                    func.date(InvoicePayment.payment_date).label("d"),
+                    func.coalesce(func.sum(InvoicePayment.amount), 0).label("revenue"),
+                )
+                .filter(func.date(InvoicePayment.payment_date) >= start_day)
+                .filter(func.date(InvoicePayment.payment_date) <= today)
+                .group_by(func.date(InvoicePayment.payment_date))
+                .all()
+            )
+
+            by_day = {}
+            for d, revenue in rows:
+                try:
+                    # SQLite peut renvoyer str YYYY-MM-DD, Postgres un date
+                    key = d.isoformat() if hasattr(d, "isoformat") else str(d)
+                    by_day[key] = float(revenue or 0)
+                except Exception:
+                    pass
+
             trend_data = []
             for i in range(days - 1, -1, -1):
                 target_date = today - timedelta(days=i)
-
-                daily_revenue = db.query(func.coalesce(func.sum(Invoice.total), 0)).filter(
-                    Invoice.date == target_date,
-                    Invoice.status.in_(paid_statuses)
-                ).scalar() or 0
-
+                key = target_date.isoformat()
                 trend_data.append({
-                    "date": target_date.isoformat(),
-                    "revenue": float(daily_revenue)
+                    "date": key,
+                    "revenue": float(by_day.get(key, 0.0)),
                 })
 
             return trend_data

@@ -209,6 +209,16 @@ function setupEventListeners() {
             }
         });
     }
+    // Manual barcode input (no auto-search, only Enter or button click)
+    const manualBarcodeInput = document.getElementById('invoiceManualBarcodeInput');
+    if (manualBarcodeInput) {
+        manualBarcodeInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                addItemByManualBarcode();
+            }
+        });
+    }
     // Quick client modal
     document.getElementById('openQuickClientBtn')?.addEventListener('click', () => {
         new bootstrap.Modal(document.getElementById('clientQuickModal')).show();
@@ -270,6 +280,19 @@ function setupEventListeners() {
 
     // Charger les méthodes de paiement (depuis SQLite via API) et peupler les selects
     populatePaymentMethodSelects();
+
+    // Event listeners pour la réduction
+    const discountType = document.getElementById('discountType');
+    const discountInput = document.getElementById('discountInput');
+    if (discountType) {
+        discountType.addEventListener('change', () => {
+            calculateTotals();
+        });
+    }
+    if (discountInput) {
+        discountInput.addEventListener('input', () => calculateTotals());
+        discountInput.addEventListener('change', () => calculateTotals());
+    }
 
     // Délégation pour recherche produit dans le tableau des articles (document-level)
     document.addEventListener('input', debounce(async (e) => {
@@ -578,9 +601,12 @@ async function addItemByBarcode() {
             if (existing.scannedImeis.some(x => _normalizeCode(x) === imeiNorm)) {
                 showWarning('Cette variante/IMEI est déjà scannée');
             } else {
-                existing.quantity = (existing.scannedImeis.length + 1);
-                existing.total = existing.quantity * existing.unit_price;
+                existing.variantDiscounts = existing.variantDiscounts || {};
+                existing.variantDiscounts[hit._variant.imei_serial] = 0;
                 existing.scannedImeis.push(hit._variant.imei_serial);
+                existing.quantity = existing.scannedImeis.length;
+                existing.discount = Object.values(existing.variantDiscounts).reduce((s, d) => s + d, 0);
+                existing.total = Math.max(0, existing.quantity * existing.unit_price - existing.discount);
                 // supprimer tout identifiant de variante unique pour rester en "groupe produit"
                 existing.variant_id = null;
                 existing.variant_imei = null;
@@ -593,6 +619,8 @@ async function addItemByBarcode() {
                 variant_id: null,
                 variant_imei: null,
                 scannedImeis: [hit._variant.imei_serial],
+                variantDiscounts: { [hit._variant.imei_serial]: 0 },
+                discount: 0,
                 quantity: 1,
                 unit_price: Math.round(Number(hit.price) || 0),
                 total: Math.round(Number(hit.price) || 0)
@@ -625,6 +653,95 @@ async function addItemByBarcode() {
     if (input) input.value = '';
 }
 
+// Ajouter une ligne via code-barres/IMEI saisi manuellement (pas d'auto-recherche)
+async function addItemByManualBarcode() {
+    const input = document.getElementById('invoiceManualBarcodeInput');
+    const code = (input?.value || '').trim();
+    if (!code) {
+        showWarning('Veuillez saisir un code-barres ou IMEI');
+        return;
+    }
+    // 1) lookup local cache
+    let hit = window._productByBarcode && window._productByBarcode.get(code);
+    // 2) fallback server
+    if (!hit) {
+        try {
+            const res = await fetch(`/api/products/scan/${encodeURIComponent(code)}`, { credentials: 'include' });
+            if (res.ok) {
+                const data = await res.json();
+                if (data && data.product_id) {
+                    const prod = products.find(p => p.product_id === data.product_id);
+                    hit = prod ? { ...prod } : { product_id: data.product_id, name: data.product_name, price: data.price };
+                    if (data.variant) hit._variant = { variant_id: data.variant.variant_id, imei_serial: data.variant.imei_serial };
+                }
+            }
+        } catch (e) { /* ignore */ }
+    }
+    if (!hit) {
+        showError('Produit non trouvé pour ce code-barres/IMEI');
+        return;
+    }
+
+    // Si variante détectée, regrouper par produit et accumuler IMEIs
+    if (hit._variant && hit._variant.imei_serial) {
+        const imeiNorm = _normalizeCode(hit._variant.imei_serial);
+        const existing = invoiceItems.find(i => i.product_id === hit.product_id);
+        if (existing) {
+            existing.scannedImeis = existing.scannedImeis || [];
+            if (existing.scannedImeis.some(x => _normalizeCode(x) === imeiNorm)) {
+                showWarning('Cette variante/IMEI est déjà ajoutée');
+            } else {
+                existing.variantDiscounts = existing.variantDiscounts || {};
+                existing.variantDiscounts[hit._variant.imei_serial] = 0;
+                existing.scannedImeis.push(hit._variant.imei_serial);
+                existing.quantity = existing.scannedImeis.length;
+                existing.discount = Object.values(existing.variantDiscounts).reduce((s, d) => s + d, 0);
+                existing.total = Math.max(0, existing.quantity * existing.unit_price - existing.discount);
+                existing.variant_id = null;
+                existing.variant_imei = null;
+            }
+        } else {
+            invoiceItems.push({
+                id: Date.now(),
+                product_id: hit.product_id,
+                product_name: hit.name,
+                variant_id: null,
+                variant_imei: null,
+                scannedImeis: [hit._variant.imei_serial],
+                variantDiscounts: { [hit._variant.imei_serial]: 0 },
+                discount: 0,
+                quantity: 1,
+                unit_price: Math.round(Number(hit.price) || 0),
+                total: Math.round(Number(hit.price) || 0)
+            });
+        }
+        mergeProductRows();
+    } else {
+        // Produit simple
+        const existing = invoiceItems.find(i => i.product_id === hit.product_id && !i.variant_id);
+        if (existing) {
+            existing.quantity += 1;
+            existing.total = existing.quantity * existing.unit_price;
+        } else {
+            invoiceItems.push({
+                id: Date.now(),
+                product_id: hit.product_id,
+                product_name: hit.name,
+                variant_id: null,
+                variant_imei: null,
+                scannedImeis: [],
+                quantity: 1,
+                unit_price: Math.round(Number(hit.price) || 0),
+                total: Math.round(Number(hit.price) || 0)
+            });
+        }
+    }
+    updateInvoiceItemsDisplay();
+    calculateTotals();
+    if (input) input.value = '';
+    showSuccess('Article ajouté');
+}
+
 // Fusionner les lignes de même produit en une seule avec IMEIs cumulés
 function mergeProductRows() {
     const groups = new Map();
@@ -639,6 +756,15 @@ function mergeProductRows() {
         if (rows.length === 1) { merged.push(rows[0]); return; }
         const base = { ...rows[0] };
         base.scannedImeis = ([]).concat(...rows.map(r => r.scannedImeis || []));
+        // Fusionner les variantDiscounts de toutes les lignes
+        base.variantDiscounts = {};
+        rows.forEach(r => {
+            if (r.variantDiscounts) {
+                Object.entries(r.variantDiscounts).forEach(([imei, disc]) => {
+                    base.variantDiscounts[imei] = disc;
+                });
+            }
+        });
         // dédoublonner IMEIs
         const uniq = Array.from(new Set(base.scannedImeis.map(_normalizeCode)));
         // restaurer la forme originale
@@ -650,7 +776,8 @@ function mergeProductRows() {
         } else {
             base.quantity = rows.reduce((s, r) => s + (Number(r.quantity) || 0), 0);
         }
-        base.total = base.quantity * (Number(base.unit_price) || 0);
+        base.discount = Object.values(base.variantDiscounts).reduce((s, d) => s + d, 0);
+        base.total = Math.max(0, base.quantity * (Number(base.unit_price) || 0) - base.discount);
         merged.push(base);
     });
     // Ajouter les lignes sans product_id (si jamais)
@@ -1016,9 +1143,17 @@ function openInvoiceModal() {
             if (input) input.value = '';
             if (box) box.style.display = 'none';
         } catch(e) {}
-        
+
         setDefaultDates();
-        
+
+        // Reset des champs de réduction
+        const discountTypeEl = document.getElementById('discountType');
+        const discountInputEl = document.getElementById('discountInput');
+        const discountReasonResetEl = document.getElementById('discountReason');
+        if (discountTypeEl) discountTypeEl.value = 'fixed';
+        if (discountInputEl) discountInputEl.value = '0';
+        if (discountReasonResetEl) discountReasonResetEl.value = '';
+
         // Pré-remplir un numéro de facture fiable depuis le serveur
         if (numberEl) {
             try {
@@ -1239,9 +1374,11 @@ function addInvoiceItem() {
         variant_imei: null,
         quantity: 1,
         unit_price: 0,
+        discount: 0,
+        variantDiscounts: {},
         total: 0
     };
-    
+
     invoiceItems.push(newItem);
     // S'assurer que les produits sont chargés pour le select
     try { if (!Array.isArray(products) || products.length === 0) { loadProducts().catch(()=>{}); } } catch(e) {}
@@ -1260,10 +1397,71 @@ function addCustomItem() {
         scannedImeis: [],
         quantity: 1,
         unit_price: 0,
+        discount: 0,
         total: 0
     };
     invoiceItems.push(newItem);
     updateInvoiceItemsDisplay();
+}
+
+// Mettre à jour la réduction d'un article
+function updateItemDiscount(itemId, value) {
+    const item = invoiceItems.find(i => i.id === itemId);
+    if (item) {
+        item.discount = parseFloat(value) || 0;
+        // Recalculer le total de la ligne: (prix * quantité) - réduction
+        const subtotal = (item.quantity || 0) * (item.unit_price || 0);
+        item.total = Math.max(0, subtotal - item.discount);
+        // Mettre à jour le DOM en place sans re-render (pour garder le focus)
+        try {
+            const row = document.querySelector(`tr[data-item-id="${itemId}"]`);
+            if (row) {
+                const totalCell = row.querySelector('.row-total');
+                if (totalCell) totalCell.textContent = formatCurrency(item.total);
+            }
+        } catch (e) { /* ignore */ }
+        calculateTotals();
+    }
+}
+
+// Mettre à jour la réduction d'une variante individuelle
+function updateVariantDiscount(itemId, imei, value) {
+    const item = invoiceItems.find(i => i.id === itemId);
+    if (!item) return;
+    item.variantDiscounts = item.variantDiscounts || {};
+    item.variantDiscounts[imei] = parseFloat(value) || 0;
+    // Recalculer la réduction totale de la ligne = somme des réductions variantes
+    item.discount = Object.values(item.variantDiscounts).reduce((s, d) => s + d, 0);
+    const subtotal = (item.quantity || 0) * (item.unit_price || 0);
+    item.total = Math.max(0, subtotal - item.discount);
+    // Mettre à jour le DOM en place sans re-render (pour garder le focus sur l'input)
+    try {
+        const row = document.querySelector(`tr[data-item-id="${itemId}"]`);
+        if (row) {
+            const totalCell = row.querySelector('.row-total');
+            if (totalCell) totalCell.textContent = formatCurrency(item.total);
+            // Mettre à jour le résumé réduction dans la colonne
+            const discSummary = row.querySelector('.variant-discount-summary');
+            if (discSummary) discSummary.textContent = item.discount > 0 ? '-' + formatCurrency(item.discount) : '0';
+        }
+    } catch (e) { /* ignore */ }
+    calculateTotals();
+}
+
+// Mettre à jour le motif de réduction d'un article
+function updateItemDiscountReason(itemId, value) {
+    const item = invoiceItems.find(i => i.id === itemId);
+    if (item) {
+        item.discount_reason = value || '';
+    }
+}
+
+// Mettre à jour le motif de réduction d'une variante individuelle
+function updateVariantDiscountReason(itemId, imei, value) {
+    const item = invoiceItems.find(i => i.id === itemId);
+    if (!item) return;
+    item.variantDiscountReasons = item.variantDiscountReasons || {};
+    item.variantDiscountReasons[imei] = value || '';
 }
 
 function updateInvoiceItemsDisplay() {
@@ -1273,7 +1471,7 @@ function updateInvoiceItemsDisplay() {
     if (invoiceItems.length === 0) {
         tbody.innerHTML = `
             <tr>
-                <td colspan="7" class="text-center text-muted py-3">
+                <td colspan="8" class="text-center text-muted py-3">
                     <i class="bi bi-inbox me-2"></i>Aucun article ajouté
                 </td>
             </tr>
@@ -1311,6 +1509,11 @@ function updateInvoiceItemsDisplay() {
                                     ${escapeHtml(product.name)} - ${formatCurrency(product.price)}${product.wholesale_price ? ` / Gros: ${formatCurrency(product.wholesale_price)}` : ''} ${isOutOfStock ? '(épuisé)' : `(Stock: ${available})`} ${alreadySelected ? '(déjà sélectionné)' : ''}
                                 </option>`;
                                 }).join('')}
+                            ${/* Fallback: si le produit de l'item n'est pas dans la liste, ajouter une option avec son nom */
+                              item.product_id && !(
+                                (Array.isArray(products) && products.length ? products : (Array.isArray(window._latestProductResults) ? window._latestProductResults : []))
+                                .some(p => p.product_id == item.product_id)
+                              ) ? `<option value="${item.product_id}" selected>${escapeHtml(item.product_name || 'Produit #' + item.product_id)} - ${formatCurrency(item.unit_price || 0)}</option>` : ''}
                         </select>
                     </div>
                     <div class="product-suggestions list-group d-none" style="position:absolute; left:0; right:0; top:100%; z-index:3000; max-height:240px; overflow:auto; width:100%; background:#fff; border:1px solid rgba(0,0,0,.125); border-radius:.25rem; box-shadow:0 2px 6px rgba(0,0,0,.15);"></div>
@@ -1320,16 +1523,29 @@ function updateInvoiceItemsDisplay() {
                     const list = item.scannedImeis || [];
                     if (!list.length) return '';
                     const variants = productVariantsByProductId.get(Number(item.product_id)) || [];
-                    return `<div class=\"small text-muted mt-1\">IMEI: ` + list.map((im, idx) => {
+                    const vDiscounts = item.variantDiscounts || {};
+                    return `<div class="small mt-1">` + list.map((im, idx) => {
                         const v = variants.find(x => _normalizeCode(x.imei_serial) === _normalizeCode(im));
                         const condPart = (v && v.condition)
                             ? ' (' + escapeHtml(String(v.condition).charAt(0).toUpperCase() + String(v.condition).slice(1)) + ')'
                             : '';
+                        const disc = vDiscounts[im] || 0;
+                        const vReasons = item.variantDiscountReasons || {};
+                        const reason = vReasons[im] || '';
                         return `
-                        <span class=\"badge bg-light text-dark border me-1\">${escapeHtml(im)}${condPart}
-                            <a href=\"#\" class=\"text-danger text-decoration-none ms-1\" onclick=\"removeScannedImeiAt(${item.id}, ${idx}); return false;\">&times;</a>
-                        </span>`;
-                    }).join('') + `<a href=\"#\" class=\"ms-1\" onclick=\"clearScannedImeis(${item.id}); return false;\">Tout supprimer</a></div>`;
+                        <div class="d-flex align-items-center gap-1 mb-1 flex-wrap">
+                            <span class="badge bg-light text-dark border" style="font-size:0.75rem;">${escapeHtml(im)}${condPart}
+                                <a href="#" class="text-danger text-decoration-none ms-1" onclick="removeScannedImeiAt(${item.id}, ${idx}); return false;">&times;</a>
+                            </span>
+                            <input type="number" class="form-control form-control-sm" value="${disc}" min="0" step="1"
+                                   onchange="updateVariantDiscount(${item.id}, '${escapeHtml(im)}', this.value)"
+                                   oninput="updateVariantDiscount(${item.id}, '${escapeHtml(im)}', this.value)"
+                                   placeholder="Réduc." title="Réduction pour cette variante" style="width:80px; height:24px; font-size:0.75rem;">
+                            <input type="text" class="form-control form-control-sm" value="${escapeHtml(reason)}"
+                                   onchange="updateVariantDiscountReason(${item.id}, '${escapeHtml(im)}', this.value)"
+                                   placeholder="Motif" title="Motif de la réduction" style="width:100px; height:24px; font-size:0.75rem;">
+                        </div>`;
+                    }).join('') + `<a href="#" class="text-muted small" onclick="clearScannedImeis(${item.id}); return false;">Tout supprimer</a></div>`;
                 })()}
                 ${(() => { try { const q = quoteQtyByProductId.get(Number(item.product_id)); return (typeof q === 'number') ? `<div class=\"small text-muted mt-1\">Qté devis: ${q}</div>` : ''; } catch(e){ return ''; } })()}
                 ${(() => { try { const p = (products||[]).find(pp => Number(pp.product_id) === Number(item.product_id)) || (Array.isArray(window._latestProductResults)? window._latestProductResults.find(pp => Number(pp.product_id) === Number(item.product_id)) : null); if (!p) return ''; const stock = computeAvailableStock(p); const cls = stock>0 ? 'text-success' : 'text-danger'; return `<div class=\"small ${cls} mt-1\">Stock: ${stock}</div>`; } catch(e){ return ''; } })()}
@@ -1361,6 +1577,20 @@ function updateInvoiceItemsDisplay() {
                 <input type="text" class="form-control form-control-sm" value="${(item.unit_price).toLocaleString('fr-FR') }"
                        oninput="handlePriceInput(${item.id}, this)"
                        onchange="handlePriceInput(${item.id}, this)">
+            </td>
+            <td>
+                ${(item.scannedImeis && item.scannedImeis.length > 0)
+                    ? `<span class="variant-discount-summary small text-muted">${item.discount > 0 ? '-' + formatCurrency(item.discount) : '0'}</span>`
+                    : `<div>
+                        <input type="number" class="form-control form-control-sm mb-1" value="${item.discount || 0}" min="0" step="1"
+                           onchange="updateItemDiscount(${item.id}, this.value)"
+                           oninput="updateItemDiscount(${item.id}, this.value)"
+                           placeholder="0" style="width: 120px;">
+                        <input type="text" class="form-control form-control-sm" value="${escapeHtml(item.discount_reason || '')}"
+                           onchange="updateItemDiscountReason(${item.id}, this.value)"
+                           placeholder="Motif" style="width: 120px; font-size:0.7rem;">
+                       </div>`
+                }
             </td>
             <td><strong class="row-total">${formatCurrency(item.total)}</strong></td>
             <td>
@@ -1466,11 +1696,14 @@ function selectVariant(itemId, variantId) {
     const usedImeis = getUsedImeis(itemId);
     if (v && !usedImeis.has(_normalizeCode(v.imei_serial))) {
         item.scannedImeis = item.scannedImeis || [];
+        item.variantDiscounts = item.variantDiscounts || {};
         if (!item.scannedImeis.some(x => _normalizeCode(x) === _normalizeCode(v.imei_serial))) {
             item.scannedImeis.push(v.imei_serial);
+            item.variantDiscounts[v.imei_serial] = 0;
             // quantity becomes count of IMEIs
             item.quantity = item.scannedImeis.length;
-            item.total = item.quantity * (Number(item.unit_price) || 0);
+            item.discount = Object.values(item.variantDiscounts).reduce((s, d) => s + d, 0);
+            item.total = item.quantity * (Number(item.unit_price) || 0) - item.discount;
         }
     } else {
         if (v && usedImeis.has(_normalizeCode(v.imei_serial))) showWarning('Cette variante/IMEI est déjà scannée dans la facture');
@@ -1489,13 +1722,19 @@ function removeScannedImeiAt(itemId, index) {
     if (!item) return;
     const list = item.scannedImeis || [];
     if (index < 0 || index >= list.length) return;
+    // Supprimer la réduction associée à cette variante
+    const removedImei = list[index];
+    if (item.variantDiscounts && removedImei) {
+        delete item.variantDiscounts[removedImei];
+    }
     list.splice(index, 1);
     item.scannedImeis = list;
     // Mettre à jour la quantité = nb IMEIs s'il s'agit d'un produit à variantes
     const hasVariants = (productVariantsByProductId.get(Number(item.product_id)) || []).length > 0;
     if (hasVariants) {
         item.quantity = (item.scannedImeis || []).length;
-        item.total = item.quantity * (Number(item.unit_price) || 0);
+        item.discount = Object.values(item.variantDiscounts || {}).reduce((s, d) => s + d, 0);
+        item.total = Math.max(0, item.quantity * (Number(item.unit_price) || 0) - item.discount);
     }
     mergeProductRows();
     updateInvoiceItemsDisplay();
@@ -1506,9 +1745,11 @@ function clearScannedImeis(itemId) {
     const item = invoiceItems.find(i => i.id === itemId);
     if (!item) return;
     item.scannedImeis = [];
+    item.variantDiscounts = {};
     const hasVariants = (productVariantsByProductId.get(Number(item.product_id)) || []).length > 0;
     if (hasVariants) {
         item.quantity = 0;
+        item.discount = 0;
         item.total = 0;
     }
     mergeProductRows();
@@ -1527,8 +1768,10 @@ function updateItemQuantity(itemId, quantity) {
             const parsed = parseInt(quantity, 10);
             item.quantity = Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
         }
-        item.total = item.quantity * item.unit_price;
-        
+        // Calcul du total: (prix * quantité) - réduction
+        const subtotal = item.quantity * item.unit_price;
+        item.total = Math.max(0, subtotal - (item.discount || 0));
+
         updateInvoiceItemsDisplay();
         calculateTotals();
     }
@@ -1538,7 +1781,9 @@ function updateItemPrice(itemId, price) {
     const item = invoiceItems.find(i => i.id === itemId);
     if (item) {
         item.unit_price = Math.round(parseInt(price, 10) || 0);
-        item.total = item.quantity * item.unit_price;
+        // Calcul du total: (prix * quantité) - réduction
+        const subtotal = item.quantity * item.unit_price;
+        item.total = Math.max(0, subtotal - (item.discount || 0));
         // Update DOM in place to avoid re-render focus loss
         try {
             const row = document.querySelector(`tr[data-item-id="${itemId}"]`);
@@ -1591,12 +1836,41 @@ function calculateTotals() {
             }, 0);
         } catch (e) { /* ignore fallback */ }
     }
+
+    // Calcul de la réduction
+    const discountType = document.getElementById('discountType')?.value || 'fixed';
+    const discountInput = parseFloat(document.getElementById('discountInput')?.value || '0') || 0;
+    let discountAmount = 0;
+    if (discountType === 'percent') {
+        discountAmount = subtotal * (discountInput / 100);
+    } else {
+        discountAmount = discountInput;
+    }
+    // La réduction ne peut pas dépasser le sous-total
+    discountAmount = Math.min(discountAmount, subtotal);
+
+    // Afficher/masquer la ligne de réduction
+    const discountRow = document.getElementById('discountRow');
+    if (discountRow) {
+        discountRow.style.display = discountAmount > 0 ? 'flex' : 'none';
+        document.getElementById('discountAmount').textContent = '-' + formatCurrency(discountAmount);
+    }
+
+    // Mettre à jour le suffixe de l'input réduction
+    const discountSuffix = document.getElementById('discountSuffix');
+    if (discountSuffix) {
+        discountSuffix.textContent = discountType === 'percent' ? '%' : 'XOF';
+    }
+
+    // Sous-total après réduction
+    const subtotalAfterDiscount = subtotal - discountAmount;
+
     const showTax = document.getElementById('showTaxSwitch')?.checked ?? true;
     let taxRateRaw = (document.getElementById('taxRateInput')?.value || '0').toString().replace(',', '.');
     const taxRatePct = parseFloat(taxRateRaw) || 0;
     const rate = showTax ? Math.max(0, taxRatePct) / 100 : 0;
-    const taxAmount = subtotal * rate;
-    const total = subtotal + taxAmount;
+    const taxAmount = subtotalAfterDiscount * rate;
+    const total = subtotalAfterDiscount + taxAmount;
 
     document.getElementById('subtotal').textContent = formatCurrency(subtotal);
     document.getElementById('taxAmount').textContent = formatCurrency(taxAmount);
@@ -1606,9 +1880,12 @@ function calculateTotals() {
 
     // Store computed numbers on form for backend
     document.getElementById('invoiceForm').dataset.subtotal = String(subtotal);
+    document.getElementById('invoiceForm').dataset.discount = String(discountAmount);
+    document.getElementById('invoiceForm').dataset.discountType = discountType;
+    document.getElementById('invoiceForm').dataset.discountInput = String(discountInput);
     document.getElementById('invoiceForm').dataset.taxAmount = String(taxAmount);
     document.getElementById('invoiceForm').dataset.total = String(total);
-    
+
     // Mettre à jour le montant maximum de paiement immédiat
     updatePaymentNowMaxAmount();
 }
@@ -1632,6 +1909,9 @@ async function saveInvoice(status) {
             show_tax: document.getElementById('showTaxSwitch')?.checked ?? true,
             tax_rate: parseFloat(document.getElementById('taxRateInput')?.value) || 0,
             subtotal: parseFloat(document.getElementById('invoiceForm').dataset.subtotal || '0'),
+            discount: parseFloat(document.getElementById('invoiceForm').dataset.discount || '0'),
+            discount_type: document.getElementById('invoiceForm').dataset.discountType || 'fixed',
+            discount_reason: (document.getElementById('discountReason')?.value || '').trim() || null,
             tax_amount: parseFloat(document.getElementById('invoiceForm').dataset.taxAmount || '0'),
             total: parseFloat(document.getElementById('invoiceForm').dataset.total || '0'),
             quotation_id: (function(){ try { const v = document.getElementById('invoiceForm').dataset.quotationId; return v ? Number(v) : null; } catch(e) { return null; } })(),
@@ -1644,6 +1924,8 @@ async function saveInvoice(status) {
                             product_name: item.product_name || 'Service',
                             quantity: item.quantity || 1,
                             price: item.unit_price || 0,
+                            discount: item.discount || 0,
+                            discount_reason: item.discount_reason || null,
                             total: item.total || ((item.quantity || 1) * (item.unit_price || 0)),
                             variant_id: null
                         }];
@@ -1656,21 +1938,27 @@ async function saveInvoice(status) {
                             product_name: item.product_name,
                             quantity: item.quantity,
                             price: item.unit_price,
+                            discount: item.discount || 0,
+                            discount_reason: item.discount_reason || null,
                             total: item.total,
                             variant_id: item.variant_id || null
                         }];
                     }
                     // Expand into one item per IMEI with variant_id resolved
+                    // Pour les variantes, répartir la réduction sur le premier item
                     const variants = productVariantsByProductId.get(Number(item.product_id)) || [];
-                    return item.scannedImeis.map(imei => {
+                    const vReasons = item.variantDiscountReasons || {};
+                    return item.scannedImeis.map((imei, idx) => {
                         const v = variants.find(x => _normalizeCode(x.imei_serial) === _normalizeCode(imei));
+                        const vDisc = (item.variantDiscounts || {})[imei] || 0;
                         return {
                             product_id: item.product_id,
-                            // Keep product_name concise to avoid DB limits; IMEI is carried in variant_imei and notes meta
                             product_name: item.product_name,
                             quantity: 1,
                             price: item.unit_price,
-                            total: item.unit_price,
+                            discount: vDisc,
+                            discount_reason: vReasons[imei] || null,
+                            total: Math.max(0, item.unit_price - vDisc),
                             variant_id: v ? v.variant_id : null,
                             variant_imei: imei
                         };
@@ -2064,7 +2352,7 @@ async function loadInvoiceDetail(invoiceId) {
         <hr/>
         <div class="table-responsive">
             <table class="table table-sm">
-                <thead><tr><th>Article</th><th class="text-end">Qté</th><th class="text-end">PU</th><th class="text-end">Total</th></tr></thead>
+                <thead><tr><th>Article</th><th class="text-end">Qté</th><th class="text-end">PU</th><th class="text-end">Réduc.</th><th class="text-end">Total</th></tr></thead>
                 <tbody>
                 ${(() => {
                     const rows = inv.items || [];
@@ -2072,10 +2360,13 @@ async function loadInvoiceDetail(invoiceId) {
                     rows.forEach(it => {
                         const key = `${it.product_id}|${Number(it.price||0)}`;
                         const baseName = (it.product_name || '').replace(/\s*\(IMEI:.*\)$/i, '');
-                        if (!groups.has(key)) groups.set(key, { name: baseName, product_id: it.product_id, price: Number(it.price||0), qty: 0, total: 0, imeis: [] });
+                        if (!groups.has(key)) groups.set(key, { name: baseName, product_id: it.product_id, price: Number(it.price||0), qty: 0, total: 0, discount: 0, discount_reason: '', imeis: [] });
                         const g = groups.get(key);
                         g.qty += Number(it.quantity||0);
                         g.total += Number(it.total||0);
+                        g.discount += Number(it.discount||0);
+                        if (it.discount_reason && !g.discount_reason) g.discount_reason = it.discount_reason;
+                        else if (it.discount_reason && g.discount_reason && !g.discount_reason.includes(it.discount_reason)) g.discount_reason += ', ' + it.discount_reason;
                         // Fallback: parse inline IMEI from product_name when notes meta not present
                         try {
                             const m = String(it.product_name || '').match(/\(IMEI:\s*([^\)]+)\)/i);
@@ -2112,6 +2403,7 @@ async function loadInvoiceDetail(invoiceId) {
                             </td>
                             <td class=\"text-end\">${g.qty}${(typeof g.quote_qty === 'number') ? `<div class=\"text-muted small\">Qté devis: ${g.quote_qty}</div>` : ''}</td>
                             <td class=\"text-end\">${formatCurrency(g.price)}</td>
+                            <td class=\"text-end\">${g.discount > 0 ? '<span class=\"text-danger\">-' + formatCurrency(g.discount) + '</span>' + (g.discount_reason ? '<div class=\"text-muted small\">' + escapeHtml(g.discount_reason) + '</div>' : '') : '-'}</td>
                             <td class=\"text-end\">${formatCurrency(g.total)}</td>
                         </tr>
                     `).join('');
@@ -2121,6 +2413,7 @@ async function loadInvoiceDetail(invoiceId) {
         </div>
         <div class="text-end">
             <div><strong>Sous-total:</strong> ${formatCurrency(inv.subtotal || 0)}</div>
+            ${(Number(inv.discount || 0) > 0) ? `<div class="text-danger"><strong>Réduction${inv.discount_type === 'percent' ? ' (' + inv.discount + '%)' : ''}:</strong> -${formatCurrency(inv.discount)}${inv.discount_reason ? ' <span class="text-muted small">(' + escapeHtml(inv.discount_reason) + ')</span>' : ''}</div>` : ''}
             ${inv.show_tax ? `<div><strong>TVA (${Number(inv.tax_rate || 0)}%):</strong> ${formatCurrency(inv.tax_amount || 0)}</div>` : ''}
             <div class="fs-5"><strong>Total:</strong> ${formatCurrency(inv.total || 0)}</div>
         </div>
@@ -2165,7 +2458,15 @@ async function preloadInvoiceIntoForm(invoiceId) {
     } catch(e) {}
     document.getElementById('showTaxSwitch').checked = !!inv.show_tax;
     document.getElementById('taxRateInput').value = Number(inv.tax_rate || 0);
-    
+
+    // Charger la réduction
+    const discountTypeEl = document.getElementById('discountType');
+    const discountInputEl = document.getElementById('discountInput');
+    const discountReasonEl = document.getElementById('discountReason');
+    if (discountTypeEl) discountTypeEl.value = inv.discount_type || 'fixed';
+    if (discountInputEl) discountInputEl.value = Number(inv.discount || 0);
+    if (discountReasonEl) discountReasonEl.value = inv.discount_reason || '';
+
     // Afficher les informations de paiement existants
     const totalAmount = Number(inv.total || inv.total_amount || 0);
     const paidAmount = Number(inv.paid_amount || inv.paid || 0);
@@ -2231,11 +2532,12 @@ async function preloadInvoiceIntoForm(invoiceId) {
                 scannedImeis: [],
                 quantity: it.quantity,
                 unit_price: Number(it.price),
+                discount: Number(it.discount || 0),
                 total: Number(it.total)
             });
             return;
         }
-        
+
         if (!itemsGroupedByProduct.has(key)) {
             itemsGroupedByProduct.set(key, {
                 product_id: it.product_id,
@@ -2246,14 +2548,15 @@ async function preloadInvoiceIntoForm(invoiceId) {
         }
         itemsGroupedByProduct.get(key).items.push(it);
     });
-    
+
     // Créer les items regroupés avec IMEI restaurés
     invoiceItems = [];
     itemsGroupedByProduct.forEach(group => {
         const imeiList = serialsMap.get(String(group.product_id)) || [];
         const totalQuantity = group.items.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
         const totalAmount = group.items.reduce((sum, it) => sum + Number(it.total || 0), 0);
-        
+        const totalDiscount = group.items.reduce((sum, it) => sum + Number(it.discount || 0), 0);
+
         invoiceItems.push({
             id: Date.now() + Math.random(),
             product_id: group.product_id,
@@ -2264,6 +2567,7 @@ async function preloadInvoiceIntoForm(invoiceId) {
             scannedImeis: [...imeiList], // Restaurer les IMEI depuis les métadonnées
             quantity: imeiList.length > 0 ? imeiList.length : totalQuantity,
             unit_price: group.unit_price,
+            discount: totalDiscount,
             total: totalAmount
         });
     });
@@ -2331,9 +2635,14 @@ async function preloadInvoiceIntoForm(invoiceId) {
         } catch(e) {}
     }
     
+    // S'assurer que les produits sont chargés avant d'afficher les items
+    if (!Array.isArray(products) || products.length === 0) {
+        try { await loadProducts(); } catch(e) { console.warn('loadProducts failed:', e); }
+    }
+
     updateInvoiceItemsDisplay();
     calculateTotals();
-    
+
     // Préselectionner la méthode de paiement si disponible
     try {
         const pmSel = document.getElementById('invoicePaymentMethod');
@@ -2516,4 +2825,159 @@ async function populatePaymentMethodSelects(selectFirst = false) {
         // En cas d'erreur on ne bloque pas l'UI, on garde les valeurs par défaut du HTML
         console.warn('Impossible de charger les méthodes de paiement configurées:', e);
     }
+}
+
+// ==================== GESTION DES BROUILLONS ====================
+
+/**
+ * Récupérer les données du formulaire de facture pour les sauvegarder en brouillon
+ */
+function getInvoiceFormData() {
+    try {
+        return {
+            client_id: document.getElementById('clientSelect')?.value || '',
+            client_name: document.getElementById('clientSearch')?.value || '',
+            invoice_date: document.getElementById('invoiceDate')?.value || '',
+            due_date: document.getElementById('dueDate')?.value || '',
+            payment_method: document.getElementById('invoicePaymentMethod')?.value || '',
+            show_tax: document.getElementById('showTaxSwitch')?.checked || false,
+            tax_rate: document.getElementById('taxRateInput')?.value || '18',
+            notes: document.getElementById('invoiceNotes')?.value || '',
+            items: invoiceItems || [],
+            payment_now: {
+                enabled: document.getElementById('paymentNowSwitch')?.checked || false,
+                amount: document.getElementById('paymentNowAmount')?.value || '',
+                method: document.getElementById('paymentNowMethod')?.value || '',
+                reference: document.getElementById('paymentNowRef')?.value || ''
+            }
+        };
+    } catch (error) {
+        console.error('Erreur lors de la récupération des données du formulaire:', error);
+        return {};
+    }
+}
+
+/**
+ * Remplir le formulaire de facture avec les données d'un brouillon
+ */
+function setInvoiceFormData(formData) {
+    try {
+        // Client
+        if (formData.client_id) {
+            const clientSelect = document.getElementById('clientSelect');
+            const clientSearch = document.getElementById('clientSearch');
+            if (clientSelect) clientSelect.value = formData.client_id;
+            if (clientSearch) clientSearch.value = formData.client_name || '';
+        }
+
+        // Dates
+        if (formData.invoice_date) {
+            const dateInput = document.getElementById('invoiceDate');
+            if (dateInput) dateInput.value = formData.invoice_date;
+        }
+        if (formData.due_date) {
+            const dueDateInput = document.getElementById('dueDate');
+            if (dueDateInput) dueDateInput.value = formData.due_date;
+        }
+
+        // Méthode de paiement
+        if (formData.payment_method) {
+            const paymentMethodSelect = document.getElementById('invoicePaymentMethod');
+            if (paymentMethodSelect) paymentMethodSelect.value = formData.payment_method;
+        }
+
+        // TVA
+        const taxSwitch = document.getElementById('showTaxSwitch');
+        const taxRateInput = document.getElementById('taxRateInput');
+        if (taxSwitch) taxSwitch.checked = formData.show_tax !== false;
+        if (taxRateInput) taxRateInput.value = formData.tax_rate || '18';
+
+        // Notes
+        if (formData.notes) {
+            const notesTextarea = document.getElementById('invoiceNotes');
+            if (notesTextarea) notesTextarea.value = formData.notes;
+        }
+
+        // Articles
+        if (formData.items && Array.isArray(formData.items)) {
+            invoiceItems = formData.items;
+            updateInvoiceItemsDisplay();
+        }
+
+        // Paiement immédiat
+        if (formData.payment_now) {
+            const paySwitch = document.getElementById('paymentNowSwitch');
+            const payFields = document.getElementById('paymentNowFields');
+            const payAmount = document.getElementById('paymentNowAmount');
+            const payMethod = document.getElementById('paymentNowMethod');
+            const payRef = document.getElementById('paymentNowRef');
+
+            if (paySwitch) paySwitch.checked = formData.payment_now.enabled || false;
+            if (payFields) payFields.style.display = formData.payment_now.enabled ? 'block' : 'none';
+            if (payAmount) payAmount.value = formData.payment_now.amount || '';
+            if (payMethod) payMethod.value = formData.payment_now.method || 'CASH';
+            if (payRef) payRef.value = formData.payment_now.reference || '';
+        }
+
+        // Recalculer les totaux
+        calculateTotals();
+    } catch (error) {
+        console.error('Erreur lors du remplissage du formulaire:', error);
+        showError('Erreur lors du chargement du brouillon');
+    }
+}
+
+/**
+ * Initialiser le système de brouillons pour les factures
+ */
+function initInvoiceDrafts() {
+    try {
+        if (typeof addDraftButtons === 'function') {
+            addDraftButtons(
+                'invoice',
+                '#invoiceDraftButtons',
+                getInvoiceFormData,
+                setInvoiceFormData
+            );
+        }
+    } catch (error) {
+        console.error('Erreur lors de l\'initialisation des brouillons:', error);
+    }
+}
+
+// Initialiser les brouillons quand le modal s'ouvre
+document.addEventListener('DOMContentLoaded', function() {
+    const invoiceModal = document.getElementById('invoiceModal');
+    if (invoiceModal) {
+        invoiceModal.addEventListener('shown.bs.modal', function() {
+            // Initialiser les boutons de brouillon une seule fois
+            if (!document.getElementById('saveDraftBtn')) {
+                initInvoiceDrafts();
+            }
+        });
+    }
+});
+
+// ─── WhatsApp Invoice Sending (Direct - no popup) ──────────────────
+function showWaToast(msg, isError) {
+    const toast = document.getElementById('waToast');
+    const body = document.getElementById('waToastBody');
+    if (!toast || !body) return;
+    toast.className = 'toast align-items-center border-0 text-white ' + (isError ? 'bg-danger' : 'bg-success');
+    body.innerHTML = msg;
+    new bootstrap.Toast(toast, { delay: 5000 }).show();
+}
+
+async function sendInvoiceWhatsAppDirect(invoiceId) {
+    if (!invoiceId) return;
+    const btn = document.getElementById('btnSendWhatsAppInvoice');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Envoi...'; }
+    try {
+        const { data } = await axios.post('/api/invoices/send-whatsapp', { invoice_id: invoiceId });
+        showWaToast('<i class="bi bi-check-circle me-1"></i> ' + (data.message || 'Facture envoyée par WhatsApp'), false);
+    } catch (error) {
+        const msg = error.response?.data?.detail || error.message || "Erreur lors de l'envoi WhatsApp";
+        showWaToast('<i class="bi bi-exclamation-triangle me-1"></i> ' + msg, true);
+    }
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-whatsapp me-1"></i>WhatsApp'; }
 }

@@ -229,12 +229,15 @@ class Product(Base):
     entry_date = Column(DateTime)
     notes = Column(Text)
     image_path = Column(String(500), nullable=True)  # Chemin vers l'image du produit
+    is_archived = Column(Boolean, default=False)  # Pour archiver les produits vendus
+    arrival_id = Column(Integer, ForeignKey("arrivals.arrival_id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=func.now())
 
     # Relations
     serial_numbers = relationship("ProductSerialNumber", back_populates="product", cascade="all, delete-orphan")
     stock_movements = relationship("StockMovement", back_populates="product")
     variants = relationship("ProductVariant", back_populates="product", cascade="all, delete-orphan")
+    arrival = relationship("Arrival", foreign_keys=[arrival_id])
 
 class ProductSerialNumber(Base):
     __tablename__ = "product_serial_numbers"
@@ -260,11 +263,13 @@ class ProductVariant(Base):
     barcode = Column(String(128), unique=True)  # Selon les mémoires
     condition = Column(String(50), nullable=True)  # hérite par défaut du produit
     is_sold = Column(Boolean, default=False)
+    arrival_id = Column(Integer, ForeignKey("arrivals.arrival_id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=func.now())
-    
+
     # Relations
     product = relationship("Product", back_populates="variants")
     attributes = relationship("ProductVariantAttribute", back_populates="variant", cascade="all, delete-orphan")
+    arrival = relationship("Arrival", back_populates="variants")
 
 class ProductVariantAttribute(Base):
     __tablename__ = "product_variant_attributes"
@@ -292,6 +297,46 @@ class StockMovement(Base):
     
     # Relations
     product = relationship("Product", back_populates="stock_movements")
+
+# --- Arrivages (Shipments/Arrivals) ---
+class Arrival(Base):
+    __tablename__ = "arrivals"
+
+    arrival_id = Column(Integer, primary_key=True, index=True)
+    reference = Column(String(100), unique=True, nullable=False)
+    supplier_id = Column(Integer, ForeignKey("suppliers.supplier_id", ondelete="SET NULL"), nullable=True, index=True)
+    arrival_date = Column(DateTime, nullable=False)
+    status = Column(String(20), default="pending")  # pending, received, partial, cancelled
+    notes = Column(Text)
+    total_cost = Column(Numeric(12, 2), default=0)
+    color = Column(String(7), nullable=True)  # Hex color code, e.g. #4E79A7
+    created_by = Column(Integer, ForeignKey("users.user_id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=func.now())
+
+    # Relations
+    supplier = relationship("Supplier")
+    creator = relationship("User")
+    items = relationship("ArrivalItem", back_populates="arrival", cascade="all, delete-orphan")
+    variants = relationship("ProductVariant", back_populates="arrival")
+
+class ArrivalItem(Base):
+    __tablename__ = "arrival_items"
+
+    arrival_item_id = Column(Integer, primary_key=True, index=True)
+    arrival_id = Column(Integer, ForeignKey("arrivals.arrival_id", ondelete="CASCADE"), index=True)
+    product_id = Column(Integer, ForeignKey("products.product_id", ondelete="SET NULL"), nullable=True, index=True)
+    quantity_expected = Column(Integer, nullable=False, default=0)
+    quantity_received = Column(Integer, nullable=False, default=0)
+    unit_purchase_price = Column(Numeric(10, 2), default=0)
+    notes = Column(Text)
+
+    # Relations
+    arrival = relationship("Arrival", back_populates="items")
+    product = relationship("Product")
+
+    __table_args__ = (
+        Index('ix_arrival_items_arrival_product', 'arrival_id', 'product_id'),
+    )
 
 # --- Bank Transactions ---
 class BankTransaction(Base):
@@ -458,7 +503,7 @@ class QuotationItem(Base):
 
 class Invoice(Base):
     __tablename__ = "invoices"
-    
+
     invoice_id = Column(Integer, primary_key=True, index=True)
     invoice_number = Column(String(50), unique=True, nullable=False)
     client_id = Column(Integer, ForeignKey("clients.client_id"))
@@ -468,6 +513,9 @@ class Invoice(Base):
     status = Column(String(20), default="en attente")  # en attente, payée, partiellement payée, en retard, annulée
     payment_method = Column(String(50))
     subtotal = Column(Numeric(12, 2), nullable=False)
+    discount = Column(Numeric(12, 2), default=0)  # Réduction en montant
+    discount_type = Column(String(20), default="fixed")  # fixed ou percent
+    discount_reason = Column(String(255), nullable=True)  # Motif de la réduction globale
     tax_rate = Column(Numeric(5, 2), default=18.00)
     tax_amount = Column(Numeric(12, 2), nullable=False)
     total = Column(Numeric(12, 2), nullable=False)
@@ -486,15 +534,17 @@ class Invoice(Base):
 
 class InvoiceItem(Base):
     __tablename__ = "invoice_items"
-    
+
     item_id = Column(Integer, primary_key=True, index=True)
     invoice_id = Column(Integer, ForeignKey("invoices.invoice_id", ondelete="CASCADE"))
     product_id = Column(Integer, ForeignKey("products.product_id"))
     product_name = Column(String(100), nullable=False)
     quantity = Column(Integer, nullable=False)
     price = Column(Numeric(10, 2), nullable=False)
+    discount = Column(Numeric(10, 2), default=0)  # Réduction par article
+    discount_reason = Column(String(255), nullable=True)  # Motif de la réduction article/variante
     total = Column(Numeric(12, 2), nullable=False)
-    
+
     # Relations
     invoice = relationship("Invoice", back_populates="items")
     product = relationship("Product")
@@ -682,6 +732,58 @@ class MigrationLog(Base):
 
     # Relations
     migration = relationship("Migration", back_populates="logs")
+
+# Brouillons de formulaires
+class FormDraft(Base):
+    __tablename__ = "form_drafts"
+
+    draft_id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.user_id", ondelete="CASCADE"), index=True, nullable=False)
+    form_type = Column(String(50), nullable=False, index=True)  # invoice, product, client, quotation, etc.
+    draft_name = Column(String(255), nullable=False)  # Nom du brouillon donné par l'utilisateur
+    form_data = Column(Text, nullable=False)  # JSON contenant les données du formulaire
+    created_at = Column(DateTime, default=func.now())
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
+
+    # Relations
+    user = relationship("User")
+
+    __table_args__ = (
+        Index('ix_form_drafts_user_type', 'user_id', 'form_type'),
+    )
+
+
+# Fermetures de caisse
+class CashClosure(Base):
+    __tablename__ = "cash_closures"
+
+    closure_id = Column(Integer, primary_key=True, index=True)
+    date = Column(Date, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.user_id", ondelete="SET NULL"), nullable=True)
+    
+    # Comptage réel par méthode
+    counted_cash = Column(Numeric(12, 2), default=0)  # Espèces
+    counted_mobile = Column(Numeric(12, 2), default=0)  # Mobile Money
+    counted_card = Column(Numeric(12, 2), default=0)  # Carte bancaire
+    counted_check = Column(Numeric(12, 2), default=0)  # Chèques
+    counted_total = Column(Numeric(12, 2), nullable=False)  # Total compté
+    
+    # Valeurs théoriques
+    theoretical_total = Column(Numeric(12, 2), nullable=False)  # Total théorique
+    difference = Column(Numeric(12, 2), nullable=False)  # Différence (compté - théorique)
+    
+    # Note optionnelle
+    note = Column(Text)
+    
+    created_at = Column(DateTime, default=func.now())
+    
+    # Relations
+    user = relationship("User")
+    
+    __table_args__ = (
+        Index('ix_cash_closures_date', 'date'),
+    )
+
 
 # Fonction pour créer les tables
 def create_tables():

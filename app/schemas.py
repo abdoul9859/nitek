@@ -133,6 +133,7 @@ class ProductVariantCreate(BaseModel):
     imei_serial: str
     barcode: Optional[str] = None
     condition: Optional[str] = None  # neuf | occasion | venant (configurable)
+    arrival_id: Optional[int] = None  # Link variant to an arrival
     attributes: List[ProductVariantAttributeCreate] = []
 
 class ProductVariantResponse(BaseModel):
@@ -141,9 +142,12 @@ class ProductVariantResponse(BaseModel):
     barcode: Optional[str]
     condition: Optional[str] = None
     is_sold: bool
+    arrival_id: Optional[int] = None
+    arrival_reference: Optional[str] = None
+    arrival_color: Optional[str] = None
     created_at: datetime
     attributes: List[ProductVariantAttributeResponse] = []
-    
+
     class Config:
         from_attributes = True
 
@@ -164,6 +168,7 @@ class ProductCreate(BaseModel):
     entry_date: Optional[datetime] = None
     notes: Optional[str] = None
     image_path: Optional[str] = None  # Chemin vers l'image du produit
+    arrival_id: Optional[int] = None  # Link product to an arrival (non-variant products)
     variants: List[ProductVariantCreate] = []
 
 class ProductUpdate(BaseModel):
@@ -182,6 +187,8 @@ class ProductUpdate(BaseModel):
     entry_date: Optional[datetime] = None
     notes: Optional[str] = None
     image_path: Optional[str] = None  # Chemin vers l'image du produit
+    is_archived: Optional[bool] = None  # Pour archiver/désarchiver un produit
+    arrival_id: Optional[int] = None  # Link product to an arrival (non-variant products)
     variants: Optional[List[ProductVariantCreate]] = None
 
 class ProductResponse(BaseModel):
@@ -201,6 +208,9 @@ class ProductResponse(BaseModel):
     entry_date: Optional[datetime]
     notes: Optional[str]
     image_path: Optional[str] = None  # Chemin vers l'image du produit
+    arrival_id: Optional[int] = None
+    arrival_reference: Optional[str] = None
+    arrival_color: Optional[str] = None
     created_at: datetime
     variants: List[ProductVariantResponse] = []
 
@@ -239,10 +249,12 @@ class ProductListItem(BaseModel):
     entry_date: Optional[datetime]
     notes: Optional[str]
     image_path: Optional[str] = None  # Chemin vers l'image du produit
+    is_archived: bool = False
     created_at: datetime
     # Champs légers pour l'affichage de la liste (optimisation)
     has_variants: Optional[bool] = None
     variants_available: Optional[int] = None
+    variants_sold: Optional[int] = None
     variant_condition_counts: Optional[dict] = None
     # Ancien champ conservé pour rétro-compatibilité
     variants: List[ProductVariantListItem] = []
@@ -340,8 +352,10 @@ class QuotationResponse(BaseModel):
     notes: Optional[str]
     created_at: datetime
     invoice_id: Optional[int] = None
+    client_name: Optional[str] = None
+    client_phone: Optional[str] = None
     items: List[QuotationItemResponse] = []
-    
+
     class Config:
         from_attributes = True
 
@@ -351,6 +365,8 @@ class InvoiceItemCreate(BaseModel):
     product_name: str
     quantity: int
     price: Decimal
+    discount: Decimal = 0  # Réduction par article
+    discount_reason: Optional[str] = None  # Motif de la réduction
     total: Decimal
     variant_id: Optional[int] = None
     variant_imei: Optional[str] = None
@@ -361,8 +377,10 @@ class InvoiceItemResponse(BaseModel):
     product_name: str
     quantity: int
     price: Decimal
+    discount: Decimal = 0  # Réduction par article
+    discount_reason: Optional[str] = None  # Motif de la réduction
     total: Decimal
-    
+
     class Config:
         from_attributes = True
 
@@ -374,6 +392,9 @@ class InvoiceCreate(BaseModel):
     due_date: Optional[datetime] = None
     payment_method: Optional[str] = None
     subtotal: Decimal
+    discount: Decimal = 0  # Réduction
+    discount_type: str = "fixed"  # fixed ou percent
+    discount_reason: Optional[str] = None  # Motif de la réduction globale
     tax_rate: Decimal = 18.00
     tax_amount: Decimal
     total: Decimal
@@ -393,6 +414,9 @@ class InvoiceResponse(BaseModel):
     status: str
     payment_method: Optional[str]
     subtotal: Decimal
+    discount: Decimal = 0  # Réduction
+    discount_type: str = "fixed"  # fixed ou percent
+    discount_reason: Optional[str] = None  # Motif de la réduction globale
     tax_rate: Decimal
     tax_amount: Decimal
     total: Decimal
@@ -403,7 +427,7 @@ class InvoiceResponse(BaseModel):
     price_display: str
     created_at: datetime
     items: List[InvoiceItemResponse] = []
-    
+
     class Config:
         from_attributes = True
 
@@ -679,3 +703,100 @@ class DailySaleResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+# ===================== Schémas pour les Arrivages =====================
+
+class ArrivalItemCreate(BaseModel):
+    product_id: int
+    quantity_expected: int = 0
+    quantity_received: int = 0
+    unit_purchase_price: Optional[Decimal] = 0
+    notes: Optional[str] = None
+
+class ArrivalItemUpdate(BaseModel):
+    product_id: Optional[int] = None
+    quantity_expected: Optional[int] = None
+    quantity_received: Optional[int] = None
+    unit_purchase_price: Optional[Decimal] = None
+    notes: Optional[str] = None
+
+class ArrivalItemResponse(BaseModel):
+    arrival_item_id: int
+    arrival_id: int
+    product_id: Optional[int]
+    product_name: Optional[str] = None
+    has_unique_serial: Optional[bool] = False
+    product_category: Optional[str] = None
+    quantity_expected: int
+    quantity_received: int
+    unit_purchase_price: Optional[Decimal] = 0
+    notes: Optional[str]
+
+    class Config:
+        from_attributes = True
+
+class ArrivalCreate(BaseModel):
+    reference: Optional[str] = None
+    supplier_id: Optional[int] = None
+    arrival_date: datetime
+    status: str = "pending"
+    notes: Optional[str] = None
+    color: Optional[str] = None
+    items: List[ArrivalItemCreate] = []
+
+class ArrivalUpdate(BaseModel):
+    reference: Optional[str] = None
+    supplier_id: Optional[int] = None
+    arrival_date: Optional[datetime] = None
+    status: Optional[str] = None
+    notes: Optional[str] = None
+    color: Optional[str] = None
+
+class ArrivalResponse(BaseModel):
+    arrival_id: int
+    reference: str
+    supplier_id: Optional[int]
+    supplier_name: Optional[str] = None
+    arrival_date: datetime
+    status: str
+    notes: Optional[str]
+    color: Optional[str] = None
+    total_cost: Optional[Decimal] = 0
+    created_by: Optional[int]
+    created_at: datetime
+    items: List[ArrivalItemResponse] = []
+    items_count: Optional[int] = 0
+    total_expected: Optional[int] = 0
+    total_received: Optional[int] = 0
+
+    class Config:
+        from_attributes = True
+
+# --- Schemas pour reception d'arrivage avec variantes ---
+
+class ArrivalItemReceiveVariants(BaseModel):
+    """Donnees de reception avec IMEI pour une ligne d'arrivage"""
+    arrival_item_id: int
+    imeis: List[str]
+    barcode_mode: str = "none"  # "none" ou "auto"
+    condition: Optional[str] = None
+    unit_purchase_price: Optional[Decimal] = None
+    attributes: List[ProductVariantAttributeCreate] = []
+
+class ArrivalReceiveWithVariants(BaseModel):
+    """Payload pour receptionner un arrivage avec creation de variantes"""
+    items: List[ArrivalItemReceiveVariants] = []       # Produits avec IMEI
+    simple_items: List[ArrivalItemUpdate] = []          # Produits sans variantes
+
+# --- Schema pour creation rapide de produit ---
+
+class ProductQuickCreate(BaseModel):
+    """Creation minimaliste d'un produit depuis le flux d'arrivage"""
+    name: str
+    price: Decimal = Decimal("0")
+    purchase_price: Optional[Decimal] = Decimal("0")
+    category: Optional[str] = None
+    brand: Optional[str] = None
+    model: Optional[str] = None
+    condition: Optional[str] = None
+    has_unique_serial: bool = False

@@ -132,13 +132,14 @@
                         <th data-col="price">Prix</th>
                         <th>Prix Gros</th>
                         <th data-col="stock">Stock</th>
+                        <th data-col="sold">Vendus</th>
                         <th data-col="barcode">Code-barres</th>
                         <th>Actions</th>
                     </tr>
                 </thead>
                 <tbody id="productsTableBody">
                     <tr>
-                        <td colspan="8" class="text-center">
+                        <td colspan="9" class="text-center">
                             <div class="spinner-border" role="status">
                                 <span class="visually-hidden">Chargement...</span>
                             </div>
@@ -154,17 +155,20 @@
 </div>
 
 <!-- Modal Produit -->
-<div class="modal fade" id="productModal" tabindex="-1">
+<div class="modal fade" id="productModal" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
             <div class="modal-header">
                 <h5 class="modal-title" id="productModalTitle">
                     <i class="bi bi-box-seam me-2"></i>Nouveau Produit
+                    <span id="archivedBadge" class="badge bg-secondary ms-2" style="display: none;">
+                        <i class="bi bi-archive me-1"></i>Archivé
+                    </span>
                 </h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body">
-                <form id="productForm">
+                <form id="productForm" onsubmit="return false;">
                     <input type="hidden" id="productId">
                     
                     <!-- Informations de base -->
@@ -259,6 +263,21 @@
                         <input type="number" class="form-control" id="productQuantity" min="0" value="0">
                     </div>
 
+                    <!-- Arrivage (pour produits sans variantes) -->
+                    <div class="mb-3" id="productArrivalGroup">
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" id="productArrivalToggle" onchange="toggleProductArrival()">
+                            <label class="form-check-label" for="productArrivalToggle">
+                                <i class="bi bi-truck me-1"></i>Lier à un arrivage
+                            </label>
+                        </div>
+                        <div id="productArrivalSelect" style="display:none">
+                            <select class="form-select" id="productArrivalId" onchange="onProductArrivalChange()">
+                                <option value="">-- Sélectionner un arrivage --</option>
+                            </select>
+                        </div>
+                    </div>
+
                     <div class="mb-3">
                         <label for="productDescription" class="form-label">Description</label>
                         <textarea class="form-control" id="productDescription" rows="3"></textarea>
@@ -300,14 +319,69 @@
                         <div class="card-header d-flex justify-content-between align-items-center">
                             <h6 class="mb-0">
                                 <i class="bi bi-collection me-2"></i>Variantes du produit
+                                <span id="variantCountBadge" class="badge bg-secondary ms-2">0</span>
                             </h6>
-                            <button type="button" class="btn btn-sm btn-outline-primary" onclick="addVariant()">
-                                <i class="bi bi-plus me-1"></i>Ajouter une variante
-                            </button>
+                            <div class="d-flex align-items-center gap-2">
+                                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleAllVariants()" title="Tout déplier/replier">
+                                    <i class="bi bi-arrows-expand me-1"></i><span id="toggleAllText">Tout déplier</span>
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-success" onclick="showBulkImeiModal()" title="Importer plusieurs IMEI">
+                                    <i class="bi bi-file-earmark-text me-1"></i>Import IMEI
+                                </button>
+                                <input type="number" id="variantCountTop" class="form-control form-control-sm" value="1" min="1" max="100" style="width: 70px;">
+                                <button type="button" class="btn btn-sm btn-outline-primary" onclick="addMultipleVariants('variantCountTop')">
+                                    <i class="bi bi-plus me-1"></i>Ajouter
+                                </button>
+                            </div>
                         </div>
                         <div class="card-body">
+                            <!-- Filtres de variantes -->
+                            <div class="row mb-3">
+                                <div class="col-md-4">
+                                    <div class="input-group">
+                                        <span class="input-group-text"><i class="bi bi-search"></i></span>
+                                        <input type="text" class="form-control" id="variantSearchInput" placeholder="Rechercher par IMEI ou code-barres..." onkeyup="filterVariants()">
+                                    </div>
+                                </div>
+                                <div class="col-md-3">
+                                    <select class="form-select" id="variantStatusFilter" onchange="filterVariants()">
+                                        <option value="">Tous les statuts</option>
+                                        <option value="available">Disponibles</option>
+                                        <option value="sold">Vendues</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-3">
+                                    <select class="form-select" id="variantConditionFilter" onchange="filterVariants()">
+                                        <option value="">Tous les états</option>
+                                        <option value="neuf">Neuf</option>
+                                        <option value="occasion">Occasion</option>
+                                        <option value="venant">Venant</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <button class="btn btn-outline-secondary w-100" onclick="resetVariantFilters()">
+                                        <i class="bi bi-arrow-clockwise"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            
+                            <!-- Stats des variantes -->
+                            <div class="d-flex gap-3 mb-3 flex-wrap" id="variantStats">
+                                <span class="badge bg-success"><i class="bi bi-check-circle me-1"></i>Disponibles: <span id="availableCount">0</span></span>
+                                <span class="badge bg-warning text-dark"><i class="bi bi-cart-check me-1"></i>Vendues: <span id="soldCount">0</span></span>
+                                <span class="badge bg-info"><i class="bi bi-collection me-1"></i>Total: <span id="totalCount">0</span></span>
+                            </div>
+                            
                             <div id="variantsList">
                                 <p class="text-muted text-center">Aucune variante ajoutée</p>
+                            </div>
+                            <div class="text-center mt-3">
+                                <div class="d-inline-flex align-items-center gap-2">
+                                    <input type="number" id="variantCountBottom" class="form-control form-control-sm" value="1" min="1" max="100" style="width: 70px;">
+                                    <button type="button" class="btn btn-outline-primary" onclick="addMultipleVariants('variantCountBottom')">
+                                        <i class="bi bi-plus me-1"></i>Ajouter une variante
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -315,6 +389,9 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+                <button type="button" id="archiveProductBtn" class="btn btn-warning" onclick="toggleArchiveProduct()" style="display: none;">
+                    <i class="bi bi-archive me-2"></i><span id="archiveBtnText">Archiver</span>
+                </button>
                 <button type="button" class="btn btn-primary" onclick="saveProduct()">
                     <i class="bi bi-check-circle me-2"></i>Enregistrer
                 </button>
@@ -324,7 +401,7 @@
 </div>
 
 <!-- Modal Détails Produit -->
-<div class="modal fade" id="productDetailsModal" tabindex="-1">
+<div class="modal fade" id="productDetailsModal" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
             <div class="modal-header">
@@ -339,6 +416,59 @@
         </div>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_head %}
+<style>
+/* Styles pour les variantes collapsibles */
+.variant-card .card-header {
+    transition: background-color 0.2s;
+}
+.variant-card .card-header:hover {
+    background-color: rgba(0,0,0,0.02);
+}
+.variant-card .card-header.collapsed {
+    background-color: rgba(0,0,0,0.03);
+}
+.variant-card .card-header .toggle-icon {
+    transition: transform 0.2s;
+}
+.variant-card .card-header.collapsed .toggle-icon {
+    transform: rotate(-90deg);
+}
+
+/* Stats des variantes */
+#variantStats .badge {
+    font-size: 0.9rem;
+    padding: 0.5rem 0.75rem;
+}
+
+/* Animation pour le collapse */
+.variant-card .card-body {
+    transition: opacity 0.2s;
+}
+.variant-card .card-header.collapsed + .card-body {
+    opacity: 0.8;
+}
+
+/* Arrival color dot */
+.arrival-color-dot {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    vertical-align: middle;
+}
+
+/* Arrival checkbox on variant card */
+.variant-arrival-check {
+    cursor: pointer;
+}
+.variant-arrival-check .form-check-input:checked + .form-check-label {
+    color: #198754;
+    font-weight: 500;
+}
+</style>
 {% endblock %}
 
 {% block extra_scripts %}
@@ -409,5 +539,71 @@ document.addEventListener('DOMContentLoaded', function() {
     setTimeout(showAdminElements, 500);
 });
 </script>
+
+<!-- Modal Import IMEI en masse -->
+<div class="modal fade" id="bulkImeiModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-file-earmark-text me-2"></i>Import IMEI en masse</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body" style="max-height: 70vh; overflow-y: auto;">
+                <div class="alert alert-info">
+                    <i class="bi bi-info-circle me-2"></i>
+                    <strong>Instructions :</strong> Collez vos IMEI/numéros de série, un par ligne. Les variantes seront créées automatiquement.
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">Liste des IMEI/Numéros de série</label>
+                    <textarea class="form-control" id="bulkImeiInput" rows="10" placeholder="356684164532905
+356684164827420
+356684165463747
+356684165488966
+..."></textarea>
+                    <small class="text-muted">Un IMEI par ligne. Les lignes vides seront ignorées.</small>
+                </div>
+                <div class="row mb-3">
+                    <div class="col-md-6">
+                        <label class="form-label">Code-barres variante</label>
+                        <select class="form-select" id="bulkBarcodeOption">
+                            <option value="none">Sans générer des codes-barres</option>
+                            <option value="auto">Générer automatiquement des codes-barres</option>
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">État de la variante</label>
+                        <select class="form-select" id="bulkConditionOption">
+                            <option value="">(Hériter du produit)</option>
+                            <option value="neuf">Neuf</option>
+                            <option value="occasion">Occasion</option>
+                            <option value="venant">Venant</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <div class="form-check form-switch mb-2">
+                        <input class="form-check-input" type="checkbox" id="bulkArrivalToggle" onchange="toggleBulkArrival()">
+                        <label class="form-check-label" for="bulkArrivalToggle">
+                            <i class="bi bi-truck me-1"></i>Lier toutes les variantes à un arrivage
+                        </label>
+                    </div>
+                    <select class="form-select" id="bulkArrivalId" style="display:none">
+                        <option value="">-- Sélectionner un arrivage --</option>
+                    </select>
+                </div>
+                <div class="d-flex justify-content-between align-items-center">
+                    <div>
+                        <strong>Nombre de variantes</strong>
+                        <span id="bulkImeiCount" class="text-muted ms-2">0 IMEI détecté(s)</span>
+                    </div>
+                    <button type="button" class="btn btn-primary" onclick="importBulkImei()">
+                        <i class="bi bi-check-circle me-1"></i>Ajouter des variantes
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
 <script src="/static/js/products.js?v={{ ASSET_VERSION() }}"></script>
 {% endblock %}

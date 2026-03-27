@@ -4,18 +4,20 @@ from sqlalchemy.orm import selectinload, load_only
 from sqlalchemy import or_, and_, func, text, exists, case
 from typing import List, Optional, Dict
 from decimal import Decimal
+from collections import Counter
 import os
 import shutil
 from pathlib import Path
 from ..database import (
     get_db, Product, ProductVariant, ProductVariantAttribute, StockMovement, Category,
-    CategoryAttribute, CategoryAttributeValue, UserSettings, DailySale, Invoice, Client
+    CategoryAttribute, CategoryAttributeValue, UserSettings, DailySale, Invoice, Client,
+    Arrival
 )
 from ..schemas import (
     ProductCreate, ProductUpdate, ProductResponse, ProductVariantCreate, StockMovementCreate,
     CategoryAttributeCreate, CategoryAttributeUpdate, CategoryAttributeResponse,
     CategoryAttributeValueCreate, CategoryAttributeValueUpdate, CategoryAttributeValueResponse,
-    ProductListItem, ProductVariantListItem
+    ProductListItem, ProductVariantListItem, ProductQuickCreate
 )
 from ..auth import get_current_user, require_role, require_any_role
 from decimal import Decimal
@@ -368,6 +370,43 @@ async def update_conditions_settings(payload: ConditionsUpdate, db: Session = De
     _set_allowed_conditions(db, options, default_value)
     return {"options": options, "default": default_value}
 
+@router.post("/quick-create")
+async def quick_create_product(
+    data: ProductQuickCreate,
+    db: Session = Depends(get_db),
+    current_user = Depends(require_any_role(["user", "manager"])),
+):
+    """Creation rapide d'un produit depuis le flux d'arrivage (sans variantes ni stock)"""
+
+    product = Product(
+        name=data.name,
+        price=data.price,
+        purchase_price=data.purchase_price or Decimal("0"),
+        category=data.category,
+        brand=data.brand,
+        model=data.model,
+        condition=data.condition or "neuf",
+        has_unique_serial=data.has_unique_serial,
+        quantity=0,
+    )
+    db.add(product)
+    db.commit()
+    db.refresh(product)
+
+    return {
+        "product_id": product.product_id,
+        "name": product.name,
+        "price": product.price,
+        "purchase_price": product.purchase_price,
+        "category": product.category,
+        "brand": product.brand,
+        "model": product.model,
+        "condition": product.condition,
+        "has_unique_serial": product.has_unique_serial,
+        "barcode": product.barcode,
+    }
+
+
 @router.get("/", response_model=List[ProductResponse])
 async def list_products(
     skip: int = 0,
@@ -491,6 +530,7 @@ async def list_products(
 class PaginatedProductsResponse(BaseModel):
     items: List[ProductListItem]
     total: int
+    matched_variant: Optional[Dict] = None  # Info sur la variante trouvée si recherche par IMEI/série/barcode
 
 @router.get("/paginated", response_model=PaginatedProductsResponse)
 async def list_products_paginated(
@@ -668,6 +708,21 @@ async def list_products_paginated(
         )
         has_variants_set = {r[0] for r in variant_any_rows}
 
+        # Compte des variantes vendues par produit
+        sold_rows = (
+            db.query(
+                ProductVariant.product_id,
+                func.count(ProductVariant.variant_id).label('sold_count')
+            )
+            .filter(
+                ProductVariant.product_id.in_(product_ids),
+                ProductVariant.is_sold == True
+            )
+            .group_by(ProductVariant.product_id)
+            .all()
+        )
+        sold_map = {pid: int(cnt) for pid, cnt in sold_rows}
+
         # Compte des variantes disponibles et répartition par condition (uniquement non vendues)
         rows = (
             db.query(
@@ -708,38 +763,117 @@ async def list_products_paginated(
             sum_entry = variant_summary_map.get(p.product_id)
             p.has_variants = bool(sum_entry.get('has_variants')) if sum_entry else False
             p.variants_available = int(sum_entry.get('available', 0)) if sum_entry else 0
+            p.variants_sold = sold_map.get(p.product_id, 0)
             p.variant_condition_counts = sum_entry.get('by_condition', {}) if sum_entry else {}
+            # Normaliser is_archived si nécessaire
+            if not hasattr(p, 'is_archived') or p.is_archived is None:
+                p.is_archived = False
             # éviter de renvoyer toutes les variantes pour la liste
             if hasattr(p, 'variants'):
                 p.variants = []
         except Exception:
             pass
 
+    # Détecter si la recherche correspond à une variante spécifique (IMEI/série/barcode)
+    matched_variant = None
+    if search and len(items) > 0:
+        # Chercher une variante exacte correspondant à la recherche
+        search_term = search.strip()
+        variant_match = db.query(ProductVariant).filter(
+            or_(
+                ProductVariant.barcode == search_term,
+                ProductVariant.imei_serial == search_term,
+                ProductVariant.barcode.ilike(f"%{search_term}%"),
+                ProductVariant.imei_serial.ilike(f"%{search_term}%")
+            )
+        ).first()
+        
+        if variant_match:
+            matched_variant = {
+                "product_id": variant_match.product_id,
+                "variant_id": variant_match.variant_id,
+                "imei_serial": variant_match.imei_serial,
+                "barcode": variant_match.barcode
+            }
+
     fetch_time = time.time()
     logging.info(f"Product query fetch took: {fetch_time - count_time:.4f} seconds")
     logging.info(f"Total paginated request took: {fetch_time - start_time:.4f} seconds")
 
-    return {"items": items, "total": total}
+    return {"items": items, "total": total, "matched_variant": matched_variant}
 
-@router.get("/id/{product_id}", response_model=ProductResponse)
+@router.get("/id/{product_id}")
 async def get_product(
     product_id: int,
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user)
 ):
-    """Obtenir un produit par ID"""
+    """Obtenir un produit par ID avec infos arrivage sur chaque variante"""
     _ensure_condition_columns(db)
-    product = db.query(Product).filter(Product.product_id == product_id).first()
+    product = (
+        db.query(Product)
+        .options(
+            selectinload(Product.variants).selectinload(ProductVariant.attributes),
+            selectinload(Product.variants).selectinload(ProductVariant.arrival),
+            selectinload(Product.arrival),
+        )
+        .filter(Product.product_id == product_id)
+        .first()
+    )
     if not product:
         raise HTTPException(status_code=404, detail="Produit non trouvé")
     # Mask purchase_price for non-manager/admin
+    purchase_price = product.purchase_price
     try:
         role = getattr(current_user, "role", "user")
-        if role not in ("admin", "manager") and product is not None:
-            product.purchase_price = Decimal(0)
+        if role not in ("admin", "manager"):
+            purchase_price = Decimal(0)
     except Exception:
         pass
-    return product
+
+    # Build response with arrival info on variants
+    variants_data = []
+    for v in (product.variants or []):
+        attrs = [
+            {"attribute_id": a.attribute_id, "attribute_name": a.attribute_name, "attribute_value": a.attribute_value}
+            for a in (v.attributes or [])
+        ]
+        variants_data.append({
+            "variant_id": v.variant_id,
+            "imei_serial": v.imei_serial,
+            "barcode": v.barcode,
+            "condition": v.condition,
+            "is_sold": v.is_sold,
+            "arrival_id": v.arrival_id,
+            "arrival_reference": v.arrival.reference if v.arrival else None,
+            "arrival_color": v.arrival.color if v.arrival else None,
+            "created_at": v.created_at,
+            "attributes": attrs,
+        })
+
+    return {
+        "product_id": product.product_id,
+        "name": product.name,
+        "description": product.description,
+        "quantity": product.quantity,
+        "price": product.price,
+        "wholesale_price": product.wholesale_price,
+        "purchase_price": purchase_price,
+        "category": product.category,
+        "brand": product.brand,
+        "model": product.model,
+        "barcode": product.barcode,
+        "condition": product.condition,
+        "has_unique_serial": product.has_unique_serial,
+        "entry_date": product.entry_date,
+        "notes": product.notes,
+        "image_path": product.image_path,
+        "arrival_id": product.arrival_id,
+        "arrival_reference": product.arrival.reference if product.arrival else None,
+        "arrival_color": product.arrival.color if product.arrival else None,
+        "created_at": product.created_at,
+        "variants": variants_data,
+    }
 
 @router.post("/", response_model=ProductResponse)
 async def create_product(
@@ -785,26 +919,53 @@ async def create_product(
             normalized_variants.append({
                 'imei_serial': v_serial,
                 'barcode': v_barcode,
-                'condition': (getattr(v, 'condition', None) or (product_data.condition or default_cond))
+                'condition': (getattr(v, 'condition', None) or (product_data.condition or default_cond)),
+                'arrival_id': getattr(v, 'arrival_id', None)
             })
             if v_barcode:
                 variant_barcodes.append(v_barcode)
             variant_serials.append(v_serial)
         # Duplicates dans payload
-        if len(set(variant_barcodes)) != len(variant_barcodes):
-            raise HTTPException(status_code=400, detail="Codes-barres de variantes en double dans la demande")
-        if len(set(variant_serials)) != len(variant_serials):
-            raise HTTPException(status_code=400, detail="IMEI/numéros de série en double dans la demande")
+        barcode_counts = Counter(variant_barcodes)
+        dup_barcodes = [b for b, c in barcode_counts.items() if c > 1]
+        if dup_barcodes:
+            raise HTTPException(status_code=400, detail={
+                "message": "Codes-barres de variantes en double dans la demande",
+                "duplicate_barcodes": dup_barcodes
+            })
+        serial_counts = Counter(variant_serials)
+        dup_imeis = [s for s, c in serial_counts.items() if c > 1]
+        if dup_imeis:
+            raise HTTPException(status_code=400, detail={
+                "message": "IMEI/numéros de série en double dans la demande",
+                "duplicate_imeis": dup_imeis
+            })
+        # Vérifier qu'aucun code-barres variante ne correspond au code-barres principal du produit
+        if normalized_barcode and variant_barcodes:
+            cross_dup = [b for b in variant_barcodes if b == normalized_barcode]
+            if cross_dup:
+                raise HTTPException(status_code=400, detail={
+                    "message": "Un code-barres de variante est identique au code-barres principal du produit",
+                    "duplicate_barcodes": list(set(cross_dup))
+                })
         # Unicité globale pour variantes
         if variant_barcodes:
             exists_var_barcodes = db.query(ProductVariant).filter(ProductVariant.barcode.in_(variant_barcodes)).all()
             exists_prod_barcodes = db.query(Product).filter(Product.barcode.in_(variant_barcodes)).all()
-            if exists_var_barcodes or exists_prod_barcodes:
-                raise HTTPException(status_code=400, detail="Un ou plusieurs codes-barres de variantes existent déjà")
+            found_barcodes = list(set([v.barcode for v in exists_var_barcodes] + [p.barcode for p in exists_prod_barcodes]))
+            if found_barcodes:
+                raise HTTPException(status_code=400, detail={
+                    "message": "Un ou plusieurs codes-barres de variantes existent déjà",
+                    "duplicate_barcodes": found_barcodes
+                })
         if variant_serials:
             exists_serials = db.query(ProductVariant).filter(ProductVariant.imei_serial.in_(variant_serials)).all()
-            if exists_serials:
-                raise HTTPException(status_code=400, detail="Un ou plusieurs IMEI/numéros de série existent déjà")
+            found_imeis = [v.imei_serial for v in exists_serials]
+            if found_imeis:
+                raise HTTPException(status_code=400, detail={
+                    "message": "Un ou plusieurs IMEI/numéros de série existent déjà",
+                    "duplicate_imeis": found_imeis
+                })
         
         # Créer le produit
         # Normaliser/valider condition produit
@@ -826,7 +987,8 @@ async def create_product(
             condition=prod_condition,
             has_unique_serial=product_data.has_unique_serial,
             entry_date=product_data.entry_date,
-            notes=product_data.notes
+            notes=product_data.notes,
+            arrival_id=product_data.arrival_id
         )
         
         db.add(db_product)
@@ -838,7 +1000,8 @@ async def create_product(
                 product_id=db_product.product_id,
                 imei_serial=nv['imei_serial'],
                 barcode=nv['barcode'],
-                condition=nv['condition']
+                condition=nv['condition'],
+                arrival_id=nv.get('arrival_id')
             )
             db.add(db_variant)
             db.flush()
@@ -873,10 +1036,13 @@ async def create_product(
         raise
     except IntegrityError as ie:
         db.rollback()
-        # Essayer de mapper les erreurs d'unicité en 400
         msg = str(getattr(ie, 'orig', ie))
         if 'unique' in msg.lower() or 'duplicate key value' in msg.lower():
-            raise HTTPException(status_code=400, detail="Violation d'unicité (code-barres ou IMEI déjà utilisé)")
+            raise HTTPException(status_code=400, detail={
+                "message": "Violation d'unicité (code-barres ou IMEI déjà utilisé)",
+                "duplicate_imeis": [],
+                "duplicate_barcodes": []
+            })
         logging.error(f"Erreur d'intégrité lors de la création du produit: {ie}")
         raise HTTPException(status_code=500, detail="Erreur serveur")
     except Exception as e:
@@ -972,32 +1138,70 @@ async def update_product(
                 norm_variants.append({
                     'imei_serial': v_serial,
                     'barcode': v_barcode,
-                    'condition': (getattr(v, 'condition', None) or product.condition or default_cond)
+                    'condition': (getattr(v, 'condition', None) or product.condition or default_cond),
+                    'arrival_id': getattr(v, 'arrival_id', None)
                 })
                 if v_barcode:
                     variant_barcodes.append(v_barcode)
                 variant_serials.append(v_serial)
             
             # Détecter doublons dans le payload
-            if len(set(variant_barcodes)) != len(variant_barcodes):
-                raise HTTPException(status_code=400, detail="Codes-barres de variantes en double dans la demande")
-            if len(set(variant_serials)) != len(variant_serials):
-                raise HTTPException(status_code=400, detail="IMEI/numéros de série en double dans la demande")
-            
+            barcode_counts = Counter(variant_barcodes)
+            dup_barcodes = [b for b, c in barcode_counts.items() if c > 1]
+            if dup_barcodes:
+                raise HTTPException(status_code=400, detail={
+                    "message": "Codes-barres de variantes en double dans la demande",
+                    "duplicate_barcodes": dup_barcodes
+                })
+            serial_counts = Counter(variant_serials)
+            dup_imeis = [s for s, c in serial_counts.items() if c > 1]
+            if dup_imeis:
+                raise HTTPException(status_code=400, detail={
+                    "message": "IMEI/numéros de série en double dans la demande",
+                    "duplicate_imeis": dup_imeis
+                })
+
+            # Vérifier qu'aucun code-barres variante ne correspond au code-barres principal du produit
+            prod_barcode = product.barcode
+            if 'barcode' in update_data:
+                prod_barcode = update_data['barcode']
+            if prod_barcode and variant_barcodes:
+                cross_dup = [b for b in variant_barcodes if b == prod_barcode]
+                if cross_dup:
+                    raise HTTPException(status_code=400, detail={
+                        "message": "Un code-barres de variante est identique au code-barres principal du produit",
+                        "duplicate_barcodes": list(set(cross_dup))
+                    })
+
             # Vérifier unicité globale (hors variantes de ce produit)
             if variant_barcodes:
-                existing_variants = db.query(ProductVariant).filter(
+                existing_var_barcodes = db.query(ProductVariant).filter(
                     ProductVariant.barcode.in_(variant_barcodes),
                     ProductVariant.product_id != product_id
                 ).all()
-                if existing_variants:
-                    raise HTTPException(status_code=400, detail="Un ou plusieurs codes-barres de variantes existent déjà")
+                existing_prod_barcodes = db.query(Product).filter(
+                    Product.barcode.in_(variant_barcodes),
+                    Product.product_id != product_id
+                ).all()
+                found_barcodes = list(set(
+                    [v.barcode for v in existing_var_barcodes] +
+                    [p.barcode for p in existing_prod_barcodes]
+                ))
+                if found_barcodes:
+                    raise HTTPException(status_code=400, detail={
+                        "message": "Un ou plusieurs codes-barres de variantes existent déjà",
+                        "duplicate_barcodes": found_barcodes
+                    })
             existing_serials = db.query(ProductVariant).filter(
                 ProductVariant.imei_serial.in_(variant_serials),
                 ProductVariant.product_id != product_id
             ).all()
-            if existing_serials:
-                raise HTTPException(status_code=400, detail="Un ou plusieurs IMEI/numéros de série existent déjà")
+            found_imeis = [v.imei_serial for v in existing_serials]
+            if found_imeis:
+                raise HTTPException(status_code=400, detail={
+                    "message": "Un ou plusieurs IMEI/numéros de série existent déjà",
+                    "duplicate_imeis": found_imeis
+                })
             
             # Récupérer les variantes existantes avec leur statut de vente
             existing_variants = {v.imei_serial: v for v in product.variants}
@@ -1030,6 +1234,9 @@ async def update_product(
                     db_variant = existing_variants[imei]
                     db_variant.barcode = nv['barcode']
                     db_variant.condition = nv['condition']
+                    # Update arrival_id if provided
+                    if nv.get('arrival_id') is not None:
+                        db_variant.arrival_id = nv['arrival_id']
                     # Ne pas modifier is_sold - il est préservé
                 else:
                     # Créer une nouvelle variante
@@ -1038,6 +1245,7 @@ async def update_product(
                         imei_serial=nv['imei_serial'],
                         barcode=nv['barcode'],
                         condition=nv['condition'],
+                        arrival_id=nv.get('arrival_id'),
                         is_sold=False  # Nouvelle variante = non vendue
                     )
                     db.add(db_variant)
@@ -1091,12 +1299,47 @@ async def update_product(
         db.rollback()
         msg = str(getattr(ie, 'orig', ie))
         if 'unique' in msg.lower() or 'duplicate key value' in msg.lower():
-            raise HTTPException(status_code=400, detail="Violation d'unicité (code-barres ou IMEI déjà utilisé)")
+            raise HTTPException(status_code=400, detail={
+                "message": "Violation d'unicité (code-barres ou IMEI déjà utilisé)",
+                "duplicate_imeis": [],
+                "duplicate_barcodes": []
+            })
         logging.error(f"Erreur d'intégrité lors de la mise à jour du produit: {ie}")
         raise HTTPException(status_code=500, detail="Erreur serveur")
     except Exception as e:
         db.rollback()
         logging.error(f"Erreur lors de la mise à jour du produit: {e}")
+        raise HTTPException(status_code=500, detail="Erreur serveur")
+
+@router.post("/id/{product_id}/archive")
+async def archive_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(require_any_role(["manager"]))
+):
+    """Archiver/Désarchiver un produit (toggle)"""
+    try:
+        product = db.query(Product).filter(Product.product_id == product_id).first()
+        if not product:
+            raise HTTPException(status_code=404, detail="Produit non trouvé")
+        
+        # Toggle l'état d'archivage
+        product.is_archived = not getattr(product, 'is_archived', False)
+        db.commit()
+        db.refresh(product)
+        
+        status_text = "archivé" if product.is_archived else "désarchivé"
+        return {
+            "message": f"Produit {status_text} avec succès",
+            "product_id": product_id,
+            "is_archived": product.is_archived
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logging.error(f"Erreur lors de l'archivage du produit: {e}")
         raise HTTPException(status_code=500, detail="Erreur serveur")
 
 @router.delete("/id/{product_id}")

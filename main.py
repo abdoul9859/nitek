@@ -53,13 +53,12 @@ ASSET_VERSION = get_asset_version()
 # Imports de l'application
 from app.database import get_db
 from app.database import Invoice, UserSettings, Product, DeliveryNote, DeliveryNoteItem, Client
-import re
 try:
     # Legacy settings model (template-application) for fallback of company info/logo
     from app.models.models import Settings as LegacySettings  # type: ignore
 except Exception:
     LegacySettings = None  # type: ignore
-from app.routers import auth, products, clients, stock_movements, invoices, quotations, suppliers, debts, delivery_notes, bank_transactions, reports, user_settings, migrations, cache, dashboard, supplier_invoices, daily_recap, daily_purchases, daily_requests, daily_sales, google_sheets, client_debts, debt_notifier_debug
+from app.routers import auth, products, clients, stock_movements, invoices, quotations, suppliers, debts, delivery_notes, bank_transactions, reports, user_settings, migrations, cache, dashboard, supplier_invoices, daily_recap, daily_purchases, daily_requests, daily_sales, google_sheets, client_debts, debt_notifier_debug, whatsapp, form_drafts, cash_register, arrivals
 from app.init_db import init_database
 from app.auth import get_current_user
 from app.services.migration_processor import migration_processor
@@ -70,8 +69,8 @@ except Exception:
 
 # Créer l'application FastAPI
 app = FastAPI(
-    title="Nitek - Gestion de Stock",
-    description="Boutique Nitek · Gestion de stock et facturation (FastAPI + Bootstrap)",
+    title="Nitec - Gestion de Stock",
+    description="Boutique Nitec · Gestion de stock et facturation (FastAPI + Bootstrap)",
     version="1.0.0"
 )
 
@@ -262,6 +261,10 @@ app.include_router(daily_requests.router)
 app.include_router(daily_sales.router)
 app.include_router(google_sheets.router)
 app.include_router(debt_notifier_debug.router)
+app.include_router(whatsapp.router)
+app.include_router(form_drafts.router)
+app.include_router(cash_register.router)
+app.include_router(arrivals.router)
 
 try:
     if os.getenv("ENABLE_BOUTIQUE", "false").lower() == "true":
@@ -280,16 +283,23 @@ try:
 except Exception:
     pass
 
-# Route pour le favicon
+# Route pour le favicon (sert le favicon personnalisé si défini)
 @app.get("/favicon.ico")
-async def favicon():
+async def favicon(db: Session = Depends(get_db)):
+    try:
+        settings = _load_company_settings(db)
+        custom = settings.get("favicon")
+        if custom and os.path.isfile(custom.lstrip("/")):
+            return FileResponse(custom.lstrip("/"))
+    except Exception:
+        pass
     return FileResponse("static/favicon.ico")
 
 # Route API de test
 @app.get("/api")
 async def api_status():
     return {
-        "message": "API Nitek",
+        "message": "API Nitec",
         "status": "running",
         "version": "1.0.0",
         "framework": "FastAPI"
@@ -527,6 +537,16 @@ async def daily_recap_page(request: Request, db: Session = Depends(get_db)):
     """Page du récap quotidien"""
     return templates.TemplateResponse("daily_recap.html", {"request": request, "global_settings": _load_company_settings(db)})
 
+@app.get("/cash-register", response_class=HTMLResponse)
+async def cash_register_page(request: Request, db: Session = Depends(get_db)):
+    """Page de gestion de la caisse"""
+    return templates.TemplateResponse("cash_register.html", {"request": request, "global_settings": _load_company_settings(db)})
+
+@app.get("/whatsapp", response_class=HTMLResponse)
+async def whatsapp_page(request: Request, db: Session = Depends(get_db)):
+    """Page de gestion WhatsApp"""
+    return templates.TemplateResponse("whatsapp.html", {"request": request, "global_settings": _load_company_settings(db)})
+
 @app.get("/daily-purchases", response_class=HTMLResponse)
 async def daily_purchases_page(request: Request, db: Session = Depends(get_db)):
     """Page des achats quotidiens"""
@@ -546,6 +566,11 @@ async def daily_sales_page(request: Request, db: Session = Depends(get_db)):
 async def google_sheets_sync_page(request: Request, db: Session = Depends(get_db)):
     """Page de synchronisation Google Sheets"""
     return templates.TemplateResponse("google_sheets_sync.html", {"request": request, "global_settings": _load_company_settings(db)})
+
+@app.get("/arrivals", response_class=HTMLResponse)
+async def arrivals_page(request: Request, db: Session = Depends(get_db)):
+    """Page de gestion des arrivages"""
+    return templates.TemplateResponse("arrivals.html", {"request": request, "global_settings": _load_company_settings(db)})
 
 # ===================== PRINT ROUTES (Invoice, Delivery Note) =====================
 
@@ -584,18 +609,11 @@ def _load_company_settings(db: Session) -> dict:
         except Exception:
             pass
 
-    # Load favicon from appSettings.general.faviconUrl
+    # Load favicon from standalone FAVICON_URL key
     try:
-        app_settings_record = (
-            db.query(UserSettings)
-            .filter(UserSettings.setting_key == "appSettings")
-            .order_by(UserSettings.updated_at.desc())
-            .first()
-        )
-        if app_settings_record and app_settings_record.setting_value:
-            app_data = json.loads(app_settings_record.setting_value)
-            general = (app_data or {}).get("general") or {}
-            favicon_url = general.get("faviconUrl")
+        fav_record = db.query(UserSettings).filter(UserSettings.setting_key == "FAVICON_URL").first()
+        if fav_record and fav_record.setting_value:
+            favicon_url = json.loads(fav_record.setting_value)
             if favicon_url:
                 result["favicon"] = favicon_url
     except Exception:
@@ -708,12 +726,14 @@ async def print_invoice_page(request: Request, invoice_id: int, db: Session = De
                 "description": product_descriptions.get(str(it.product_id)) if it.product_id is not None else "",
                 "price": float(it.price or 0),
                 "qty": 0,
+                "discount": 0.0,
                 "total": 0.0,
                 "imeis": [],  # list of IMEIs to render on separate lines
                 "quote_qty": None,
             }
         g = grouped[key]
         g["qty"] += int(it.quantity or 0)
+        g["discount"] += float(getattr(it, 'discount', 0) or 0)
         g["total"] += float(it.total or 0)
         # Fallback: extract inline IMEI from product_name like "(IMEI: 123...)"
         try:
@@ -742,6 +762,44 @@ async def print_invoice_page(request: Request, invoice_id: int, db: Session = De
             g["qty"] = len(g["imeis"])
             g["total"] = g["qty"] * float(g["price"])
 
+    # Load variant attributes for all IMEIs
+    variant_attributes = {}
+    try:
+        from app.database import ProductVariant, ProductVariantAttribute
+        # Get all IMEIs from the invoice
+        all_imeis = []
+        for imei_list in imeis_by_product_id.values():
+            all_imeis.extend(imei_list)
+        
+        if all_imeis:
+            variants = db.query(ProductVariant).filter(
+                ProductVariant.imei_serial.in_(all_imeis)
+            ).all()
+            
+            for variant in variants:
+                # Get variant attributes
+                attrs = db.query(ProductVariantAttribute).filter(
+                    ProductVariantAttribute.variant_id == variant.variant_id
+                ).all()
+                
+                attr_dict = {}
+                for attr in attrs:
+                    attr_dict[attr.attribute_name] = attr.attribute_value
+                
+                # Add variant-level fields
+                if variant.condition:
+                    attr_dict['Condition'] = variant.condition
+                if variant.barcode:
+                    attr_dict['Code-barres'] = variant.barcode
+                if variant.imei_serial:
+                    attr_dict['IMEI'] = variant.imei_serial
+                    attr_dict['Numéro de série'] = variant.imei_serial
+                
+                variant_attributes[variant.imei_serial] = attr_dict
+    except Exception as e:
+        print(f"Error loading variant attributes: {e}")
+        variant_attributes = {}
+
     # Extract signature image from notes if embedded
     signature_data_url = None
     try:
@@ -753,6 +811,29 @@ async def print_invoice_page(request: Request, invoice_id: int, db: Session = De
         pass
 
     company_settings = _load_company_settings(db)
+
+    # Load contacts from invoice settings
+    contacts = {}
+    try:
+        # Try to load from invoice settings
+        invoice_settings = db.query(UserSettings).filter(
+            UserSettings.setting_key == "invoice"
+        ).order_by(UserSettings.updated_at.desc()).first()
+        if invoice_settings and invoice_settings.setting_value:
+            invoice_data = json.loads(invoice_settings.setting_value)
+            contacts = invoice_data.get("contacts", {})
+        
+        # Fallback: try from appSettings.invoice.contacts
+        if not contacts:
+            app_settings = db.query(UserSettings).filter(
+                UserSettings.setting_key == "appSettings"
+            ).order_by(UserSettings.updated_at.desc()).first()
+            if app_settings and app_settings.setting_value:
+                app_data = json.loads(app_settings.setting_value)
+                invoice_data = (app_data or {}).get("invoice", {})
+                contacts = invoice_data.get("contacts", {})
+    except Exception:
+        contacts = {}
 
     # Resolve payment method: invoice.payment_method or latest payment's method
     resolved_payment_method = getattr(inv, "payment_method", None)
@@ -777,8 +858,10 @@ async def print_invoice_page(request: Request, invoice_id: int, db: Session = De
         "request": request,
         "invoice": inv,
         "grouped_items": list(grouped.values()),
+        "variant_attributes": variant_attributes,
         "signature_data_url": signature_data_url,
         "resolved_payment_method": resolved_payment_method,
+        "contacts": contacts,
         # Pass through the whole company settings dict to let the template use additional fields
         "settings": {
             "company_name": company_settings.get("name"),

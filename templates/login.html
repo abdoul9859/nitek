@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {% set gs = global_settings or {} %}
     {% set comp = gs.company if gs.company is defined else {} %}
-    {% set name_val = gs.name or gs.company_name or (comp.companyName if comp is defined else None) or (comp.name if comp is defined else None) or 'Nitek' %}
+    {% set name_val = gs.name or gs.company_name or (comp.companyName if comp is defined else None) or (comp.name if comp is defined else None) or 'Nitec' %}
     <title>Connexion - {{ name_val }}</title>
     
     <!-- Bootstrap CSS -->
@@ -54,7 +54,7 @@
                 <i class="bi bi-gear-fill fs-1 mb-2"></i>
                 <h2 class="mb-0">{{ name_val }}</h2>
             {% endif %}
-            <p class="mb-0 opacity-75 mt-2">Boutique Nitek</p>
+            <p class="mb-0 opacity-75 mt-2">Boutique Nitec</p>
         </div>
         
         <div class="login-body">

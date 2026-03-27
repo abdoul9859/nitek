@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Request, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import desc, func, text, and_, or_
 from typing import List, Optional
@@ -9,6 +9,7 @@ from ..schemas import QuotationCreate, QuotationResponse
 from ..services.stats_manager import recompute_quotations_stats
 from ..auth import get_current_user
 import logging
+import os
 import time
 
 router = APIRouter(prefix="/api/quotations", tags=["quotations"]) 
@@ -292,6 +293,18 @@ async def list_quotations_paginated(
 
     return result
 
+@router.get("/next-number")
+async def get_next_quotation_number(
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """Retourne le prochain numéro de devis disponible."""
+    try:
+        return {"quotation_number": _next_quotation_number(db)}
+    except Exception as e:
+        logging.error(f"Erreur get_next_quotation_number: {e}")
+        raise HTTPException(status_code=500, detail="Erreur serveur")
+
 @router.get("/{quotation_id}", response_model=QuotationResponse)
 async def get_quotation(
     quotation_id: int,
@@ -308,6 +321,14 @@ async def get_quotation(
         inv = db.query(Invoice).filter(Invoice.quotation_id == quotation.quotation_id).first()
         if inv:
             setattr(quotation, "invoice_id", inv.invoice_id)
+    except Exception:
+        pass
+    # Attacher nom et téléphone du client
+    try:
+        client_row = db.query(Client.name, Client.phone).filter(Client.client_id == quotation.client_id).first()
+        if client_row:
+            setattr(quotation, "client_name", client_row[0])
+            setattr(quotation, "client_phone", client_row[1])
     except Exception:
         pass
     return quotation
@@ -515,17 +536,6 @@ async def update_quotation_status(
         logging.error(f"Erreur lors de la mise à jour du statut: {e}")
         raise HTTPException(status_code=500, detail="Erreur serveur")
 
-@router.get("/next-number")
-async def get_next_quotation_number(
-    db: Session = Depends(get_db),
-    current_user = Depends(get_current_user)
-):
-    try:
-        return {"quotation_number": _next_quotation_number(db)}
-    except Exception as e:
-        logging.error(f"Erreur get_next_quotation_number: {e}")
-        raise HTTPException(status_code=500, detail="Erreur serveur")
-
 @router.delete("/{quotation_id}")
 async def delete_quotation(
     quotation_id: int,
@@ -717,3 +727,146 @@ async def set_quotation_sent(
         db.rollback()
         logging.error(f"Erreur lors de la MAJ is_sent: {e}")
         raise HTTPException(status_code=500, detail="Erreur serveur")
+
+# ==================== ENVOI WHATSAPP / EMAIL ====================
+
+import httpx
+from pydantic import BaseModel
+
+# Configuration n8n + Evolution API
+N8N_BASE_URL = os.getenv("N8N_BASE_URL", "http://n8n:5678")
+EVOLUTION_API_URL = os.getenv("EVOLUTION_API_URL", "http://evolution_api:8080")
+EVOLUTION_API_KEY = os.getenv("EVOLUTION_API_KEY", "")
+EVOLUTION_INSTANCE = os.getenv("EVOLUTION_INSTANCE", "nitek")
+
+class SendQuotationWhatsAppRequest(BaseModel):
+    quotation_id: int
+
+class SendQuotationEmailRequest(BaseModel):
+    quotation_id: int
+    email: str
+
+@router.post("/send-whatsapp")
+async def send_quotation_whatsapp(
+    request: Request,
+    data: SendQuotationWhatsAppRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """Envoyer un devis par WhatsApp via Evolution API (téléphone auto depuis client)"""
+    try:
+        import re
+        from app.services.pdf_generator import generate_pdf_base64
+
+        quotation = db.query(Quotation).filter(Quotation.quotation_id == data.quotation_id).first()
+        if not quotation:
+            raise HTTPException(status_code=404, detail="Devis non trouvé")
+
+        client_obj = db.query(Client).filter(Client.client_id == quotation.client_id).first()
+        client_name = client_obj.name if client_obj else "Client"
+        client_phone = client_obj.phone if client_obj else None
+        if not client_phone:
+            raise HTTPException(status_code=400, detail="Ce client n'a pas de numéro de téléphone enregistré")
+
+        # Nettoyer le numéro
+        phone_clean = re.sub(r"[^\d]", "", client_phone)
+        default_country = os.getenv("DEFAULT_COUNTRY_CODE", "+221").replace("+", "")
+        if not phone_clean.startswith(default_country) and len(phone_clean) <= 10:
+            phone_clean = default_country + phone_clean
+
+        total = float(quotation.total or 0)
+        evo_headers = {"apikey": EVOLUTION_API_KEY, "Content-Type": "application/json"}
+
+        # Generate real PDF from the print template (HTML → PDF via WeasyPrint)
+        pdf_b64 = await generate_pdf_base64(f"/quotations/print/{data.quotation_id}")
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            # 1. Send text summary
+            text_msg = f"Bonjour {client_name},\n\nVeuillez trouver ci-joint votre devis {quotation.quotation_number} d'un montant de {total:,.0f} F CFA.\n\nMerci pour votre confiance."
+            text_resp = await client.post(
+                f"{EVOLUTION_API_URL}/message/sendText/{EVOLUTION_INSTANCE}",
+                headers=evo_headers,
+                json={"number": phone_clean, "text": text_msg},
+            )
+            text_resp.raise_for_status()
+
+            # 2. Send PDF document (base64-encoded)
+            doc_resp = await client.post(
+                f"{EVOLUTION_API_URL}/message/sendMedia/{EVOLUTION_INSTANCE}",
+                headers=evo_headers,
+                json={
+                    "number": phone_clean,
+                    "mediatype": "document",
+                    "media": pdf_b64,
+                    "caption": f"Devis {quotation.quotation_number}",
+                    "fileName": f"Devis_{quotation.quotation_number}.pdf",
+                },
+            )
+            doc_resp.raise_for_status()
+
+        # Marquer le devis comme envoyé
+        _ensure_quotation_sent_column(db)
+        quotation.is_sent = True
+        db.commit()
+        return {"success": True, "message": f"Devis envoyé par WhatsApp au {phone_clean}"}
+
+    except HTTPException:
+        raise
+    except httpx.RequestError as e:
+        logging.error(f"Erreur connexion Evolution API: {e}")
+        raise HTTPException(status_code=503, detail="Service WhatsApp indisponible")
+    except Exception as e:
+        logging.error(f"Erreur envoi WhatsApp: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/send-email")
+async def send_quotation_email(
+    request: Request,
+    data: SendQuotationEmailRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """Envoyer un devis par Email via n8n"""
+    try:
+        # Vérifier que le devis existe
+        quotation = db.query(Quotation).filter(Quotation.quotation_id == data.quotation_id).first()
+        if not quotation:
+            raise HTTPException(status_code=404, detail="Devis non trouvé")
+        
+        # Construire l'URL HTML du devis
+        app_public_url = os.getenv("APP_PUBLIC_URL", "http://nitek_app:8000")
+        pdf_url = f"{app_public_url}/quotations/print/{data.quotation_id}"
+        
+        # Appeler le webhook n8n pour envoyer par email
+        webhook_url = f"{N8N_BASE_URL}/webhook/send-quotation-email"
+        
+        client_obj = db.query(Client).filter(Client.client_id == quotation.client_id).first()
+        
+        payload = {
+            "quotation_id": data.quotation_id,
+            "quotation_number": quotation.quotation_number,
+            "email": data.email,
+            "pdf_url": pdf_url,
+            "client_name": client_obj.name if client_obj else "Client",
+            "total": float(quotation.total or 0),
+        }
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(webhook_url, json=payload)
+
+        if response.status_code == 200:
+            # Marquer le devis comme envoyé
+            _ensure_quotation_sent_column(db)
+            quotation.is_sent = True
+            db.commit()
+            return {"success": True, "message": "Devis envoyé par email"}
+        else:
+            logging.error(f"Erreur n8n Email: {response.status_code} - {response.text}")
+            return {"success": False, "message": f"Erreur n8n: {response.text}"}
+            
+    except httpx.RequestError as e:
+        logging.error(f"Erreur connexion n8n: {e}")
+        raise HTTPException(status_code=503, detail="Service n8n indisponible")
+    except Exception as e:
+        logging.error(f"Erreur envoi email: {e}")
+        raise HTTPException(status_code=500, detail=str(e))

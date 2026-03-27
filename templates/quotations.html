@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Gestion des Devis - POWERCLASSS{% endblock %}
+{% block title %}Gestion des Devis - Nitec{% endblock %}
 
 {% block content %}
 <div class="row">
@@ -81,7 +81,7 @@
 </div>
 
 <!-- Modal Détails Devis -->
-<div class="modal fade" id="quotationDetailModal" tabindex="-1">
+<div class="modal fade" id="quotationDetailModal" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
             <div class="modal-header">
@@ -93,11 +93,25 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Fermer</button>
+                <button type="button" class="btn btn-success" id="btnSendWhatsAppQuotation"
+                    onclick="sendQuotationWhatsAppDirect(Number(document.getElementById('quotationDetailModal').dataset.quotationId || 0))">
+                    <i class="bi bi-whatsapp me-1"></i>WhatsApp
+                </button>
                 <button type="button" class="btn btn-primary" onclick="printQuotation(document.getElementById('quotationDetailModal').dataset.quotationId)"><i class="bi bi-printer me-2"></i>Imprimer</button>
             </div>
         </div>
     </div>
     </div>
+
+<!-- Toast WhatsApp notification -->
+<div class="position-fixed bottom-0 end-0 p-3" style="z-index:9999">
+    <div id="waToast" class="toast align-items-center border-0" role="alert">
+        <div class="d-flex">
+            <div class="toast-body" id="waToastBody"></div>
+            <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+        </div>
+    </div>
+</div>
 
 <!-- Filtres -->
 <div class="row mb-4">
@@ -173,7 +187,7 @@
 </div>
 
 <!-- Modal Devis -->
-<div class="modal fade" id="quotationModal" tabindex="-1">
+<div class="modal fade" id="quotationModal" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
     <div class="modal-dialog modal-xl">
         <div class="modal-content">
             <div class="modal-header">
@@ -231,7 +245,16 @@
                     <div class="mb-3">
                         <div class="d-flex justify-content-between align-items-center mb-3">
                             <h6>Articles</h6>
-                            <div class="d-flex gap-2">
+                            <div class="d-flex align-items-center gap-2 flex-wrap">
+                                <div class="input-group input-group-sm" style="max-width: 300px;">
+                                    <span class="input-group-text" title="Saisie manuelle"><i class="bi bi-keyboard"></i></span>
+                                    <input type="text" class="form-control" id="quotationManualBarcodeInput"
+                                        placeholder="Code-barres/IMEI manuel" />
+                                    <button class="btn btn-outline-primary" type="button" id="quotationManualBarcodeBtn"
+                                        onclick="addQuotationItemByBarcode()">
+                                        Valider
+                                    </button>
+                                </div>
                                 <button type="button" class="btn btn-sm btn-outline-primary" onclick="addQuotationItem()">
                                     <i class="bi bi-plus-circle me-1"></i>Ajouter un article
                                 </button>
@@ -339,7 +362,7 @@
     </div>
 </div>
 <!-- Modal Client rapide (reprise facture) -->
-<div class="modal fade" id="clientQuickModalQ" tabindex="-1">
+<div class="modal fade" id="clientQuickModalQ" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">

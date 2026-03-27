@@ -97,7 +97,7 @@ class AuthManager {
     }
 
     isAdmin() {
-        return this.userData.role === 'admin';
+        return this.userData.role === 'admin' || this.userData.role === 'manager';
     }
 
     getUser() {

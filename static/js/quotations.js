@@ -164,6 +164,17 @@ function setupEventListeners() {
     });
     document.getElementById('saveQuickClientBtnQ')?.addEventListener('click', saveQuickClientFromQuote);
 
+    // Manual barcode input (only Enter or button click, no auto-search)
+    const manualBarcodeInput = document.getElementById('quotationManualBarcodeInput');
+    if (manualBarcodeInput) {
+        manualBarcodeInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                addQuotationItemByBarcode();
+            }
+        });
+    }
+
     // TVA controls
     const taxSwitch = document.getElementById('showTaxSwitch');
     const taxRateInput = document.getElementById('taxRateInput');
@@ -1153,4 +1164,78 @@ async function deleteQuotation(quotationId) {
         console.error('Erreur lors de la suppression:', error);
         showError(error.response?.data?.detail || error.message || 'Erreur lors de la suppression du devis');
     }
+}
+
+// Ajouter une ligne via code-barres/IMEI saisi manuellement
+async function addQuotationItemByBarcode() {
+    const input = document.getElementById('quotationManualBarcodeInput');
+    const code = (input?.value || '').trim();
+    if (!code) {
+        showWarning('Veuillez saisir un code-barres ou IMEI');
+        return;
+    }
+
+    // Recherche via API
+    let hit = null;
+    try {
+        const res = await fetch(`/api/products/scan/${encodeURIComponent(code)}`, { credentials: 'include' });
+        if (res.ok) {
+            const data = await res.json();
+            if (data && data.product_id) {
+                const prod = products.find(p => p.product_id === data.product_id);
+                hit = prod ? { ...prod } : { product_id: data.product_id, name: data.product_name, price: data.price };
+            }
+        }
+    } catch (e) { /* ignore */ }
+
+    if (!hit) {
+        showError('Produit non trouvé pour ce code-barres/IMEI');
+        return;
+    }
+
+    // Vérifier si le produit existe déjà dans la liste
+    const existing = quotationItems.find(i => i.product_id === hit.product_id);
+    if (existing) {
+        existing.quantity += 1;
+        existing.total = existing.quantity * existing.unit_price;
+    } else {
+        quotationItems.push({
+            id: Date.now(),
+            product_id: hit.product_id,
+            product_name: hit.name,
+            is_custom: false,
+            quantity: 1,
+            unit_price: Math.round(Number(hit.price) || 0),
+            total: Math.round(Number(hit.price) || 0)
+        });
+    }
+
+    updateQuotationItemsDisplay();
+    calculateTotals();
+    if (input) input.value = '';
+    showSuccess('Article ajouté');
+}
+
+// ─── WhatsApp Quotation Sending ─────────────────────────────────────
+function showWaToast(msg, isError) {
+    const toast = document.getElementById('waToast');
+    const body = document.getElementById('waToastBody');
+    if (!toast || !body) return;
+    toast.className = 'toast align-items-center border-0 text-white ' + (isError ? 'bg-danger' : 'bg-success');
+    body.innerHTML = msg;
+    new bootstrap.Toast(toast, { delay: 5000 }).show();
+}
+
+async function sendQuotationWhatsAppDirect(quotationId) {
+    if (!quotationId) return;
+    const btn = document.getElementById('btnSendWhatsAppQuotation');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Envoi...'; }
+    try {
+        const { data } = await axios.post('/api/quotations/send-whatsapp', { quotation_id: quotationId });
+        showWaToast('<i class="bi bi-check-circle me-1"></i> ' + (data.message || 'Devis envoyé par WhatsApp'), false);
+    } catch (error) {
+        const msg = error.response?.data?.detail || error.message || "Erreur lors de l'envoi WhatsApp";
+        showWaToast('<i class="bi bi-exclamation-triangle me-1"></i> ' + msg, true);
+    }
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-whatsapp me-1"></i>WhatsApp'; }
 }

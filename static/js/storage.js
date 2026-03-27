@@ -148,7 +148,13 @@ async setCacheItem(key, value, expiresInHours = 24) {
 
     async updateAppSetting(key, value) {
         const currentSettings = await this.getAppSettings();
-        currentSettings[key] = value;
+        // Merge objects to preserve existing keys (e.g. faviconUrl in general)
+        if (value && typeof value === 'object' && !Array.isArray(value)
+            && currentSettings[key] && typeof currentSettings[key] === 'object' && !Array.isArray(currentSettings[key])) {
+            currentSettings[key] = { ...currentSettings[key], ...value };
+        } else {
+            currentSettings[key] = value;
+        }
         return await this.setAppSettings(currentSettings);
     }
 

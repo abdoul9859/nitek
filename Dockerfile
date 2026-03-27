@@ -10,7 +10,9 @@ WORKDIR /app
 
 # OS deps (psycopg2, build tools, healthcheck curl)
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends build-essential gcc libpq-dev curl && \
+    apt-get install -y --no-install-recommends build-essential gcc libpq-dev curl \
+    libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgdk-pixbuf-2.0-0 \
+    libcairo2 libffi-dev libglib2.0-0 shared-mime-info && \
     rm -rf /var/lib/apt/lists/*
 
 # Install dependencies first for better caching

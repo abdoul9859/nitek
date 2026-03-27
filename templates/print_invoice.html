@@ -146,7 +146,7 @@
                     <div class="fin-block">
                         <div class="label">DE 4J</div>
                         <div class="subtitle">Il vous reste à payer</div>
-                        <div class="amount">{{ (invoice.remaining_amount or invoice.total or 0) | format_cfa }}</div>
+                        <div class="amount">{{ (invoice.remaining_amount if invoice.remaining_amount is not none else invoice.total or 0) | format_cfa }}</div>
                     </div>
                     <div class="fin-block">
                         <div class="label">TO</div>
@@ -159,11 +159,13 @@
                     </div>
                 </div>
 
+                {% set has_item_discounts = grouped_items | selectattr('discount') | selectattr('discount', 'gt', 0) | list | length > 0 %}
                 <table class="products-table">
                     <colgroup>
                         <col class="desc">
                         <col class="qty">
                         <col class="price">
+                        {% if has_item_discounts %}<col style="width: 12%;">{% endif %}
                         <col class="total">
                     </colgroup>
                     <thead>
@@ -171,15 +173,36 @@
                             <th>DESCRIPTION</th>
                             <th class="text-center">QTIE</th>
                             <th class="text-right">PRIX UNITAIRE</th>
+                            {% if has_item_discounts %}<th class="text-right">RÉDUCTION</th>{% endif %}
                             <th class="text-right">TOTAL</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for item in grouped_items %}
                         <tr>
-                            <td>{{ item.name | replace('\u00a0',' ') | replace(' (IMEI', '') | safe }}</td>
+                            <td>
+                                <div style="font-weight: 600; margin-bottom: 4px;">{{ item.name | replace('\u00a0',' ') | replace(' (IMEI', '') | safe }}</div>
+                                {% if item.imeis %}
+                                    {% for imei in item.imeis %}
+                                        {% set attrs = variant_attributes.get(imei, {}) %}
+                                        {% if attrs %}
+                                            <div style="font-size: 9.5px; line-height: 1.4; margin-top: 2px; color: #333;">
+                                                {% if attrs.get('Processeur') %}<div><strong>Processeur :</strong> {{ attrs['Processeur'] }}</div>{% endif %}
+                                                {% if attrs.get('Mémoire RAM') %}<div><strong>Mémoire RAM :</strong> {{ attrs['Mémoire RAM'] }}</div>{% endif %}
+                                                {% if attrs.get('Stockage') %}<div><strong>Stockage :</strong> {{ attrs['Stockage'] }}</div>{% endif %}
+                                                {% if attrs.get('Carte Graphique') %}<div><strong>Carte Graphique :</strong> {{ attrs['Carte Graphique'] }}</div>{% endif %}
+                                                {% if attrs.get('Écran') %}<div><strong>Écran :</strong> {{ attrs['Écran'] }}</div>{% endif %}
+                                                {% if attrs.get('IMEI') %}<div><strong>IMEI :</strong> {{ attrs['IMEI'] }}</div>{% endif %}
+                                                {% if attrs.get('Numéro de série') and not attrs.get('IMEI') %}<div><strong>Numéro de série :</strong> {{ attrs['Numéro de série'] }}</div>{% endif %}
+                                                {% if attrs.get('Code-barres') %}<div><strong>Code-barres :</strong> {{ attrs['Code-barres'] }}</div>{% endif %}
+                                            </div>
+                                        {% endif %}
+                                    {% endfor %}
+                                {% endif %}
+                            </td>
                             <td class="text-center">{{ item.qty | format_number }}</td>
                             <td class="text-right">{{ item.price | format_cfa }}</td>
+                            {% if has_item_discounts %}<td class="text-right" style="color: #dc2626;">{% if item.discount and item.discount > 0 %}-{{ item.discount | format_cfa }}{% else %}-{% endif %}</td>{% endif %}
                             <td class="text-right">{{ item.total | format_cfa }}</td>
                         </tr>
                         {% endfor %}
@@ -188,6 +211,22 @@
 
                 <div class="totals-section">
                     <div class="totals-box">
+                        {% if invoice.discount and invoice.discount > 0 %}
+                        <div class="totals-row" style="border-top: 1px solid #e6e6e6; font-weight: 500; font-size: 12px;">
+                            <span>Sous-total</span>
+                            <span>{{ (invoice.subtotal or 0) | format_cfa }}</span>
+                        </div>
+                        <div class="totals-row" style="border-top: 1px solid #e6e6e6; font-weight: 500; font-size: 12px; color: #dc2626;">
+                            <span>Réduction</span>
+                            <span>-{{ (invoice.discount or 0) | format_cfa }}</span>
+                        </div>
+                        {% endif %}
+                        {% if invoice.show_tax and invoice.tax_amount and invoice.tax_amount > 0 %}
+                        <div class="totals-row" style="border-top: 1px solid #e6e6e6; font-weight: 500; font-size: 12px;">
+                            <span>TVA ({{ invoice.tax_rate or 18 }}%)</span>
+                            <span>{{ (invoice.tax_amount or 0) | format_cfa }}</span>
+                        </div>
+                        {% endif %}
                         <div class="totals-row">
                             <span>TOTAL</span>
                             <span>{{ (invoice.total or 0) | format_cfa }}</span>
@@ -198,21 +237,43 @@
                 <div class="note">
                     Un reçu attestant le paiement peut être envoyé au numéro / à l'adresse e-mail fournis.
                 </div>
+                
+                {% if detected_categories and warranties %}
+                <div class="warranties-section" style="margin-top: 24px;">
+                    <h3 style="font-size: 14px; font-weight: 700; margin-bottom: 16px;">Conditions de garantie</h3>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; font-size: 8px; line-height: 1.4;">
+                        {% for category in detected_categories %}
+                            {% if warranties.get(category) %}
+                            <div>
+                                <h4 style="font-size: 9px; font-weight: 700; margin-bottom: 6px; color: var(--yellow);">{{ category }}</h4>
+                                <div style="white-space: pre-line;">{{ warranties[category] }}</div>
+                            </div>
+                            {% endif %}
+                        {% endfor %}
+                    </div>
+                    {% if warranties.get('general') %}
+                    <div style="margin-top: 12px;">
+                        <h4 style="font-size: 9px; font-weight: 700; margin-bottom: 6px;">Clause générale</h4>
+                        <div style="font-size: 8px; line-height: 1.4; white-space: pre-line;">{{ warranties['general'] }}</div>
+                    </div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
         </div>
 
         <div class="footer">
-            <div class="footer-item"><strong>YouTube</strong> @Nitec</div>
-            <div class="footer-item"><strong>Instagram</strong> @nitec</div>
-            <div class="footer-item"><strong>TikTok</strong> @nitec</div>
-            <div class="footer-item"><strong>SnapChat</strong> nitec</div>
-            <div class="footer-item"><strong>WhatsApp</strong> {{ settings.phone or '+221 77 000 00 00' }}</div>
-            <div class="footer-item"><strong>X</strong> nitec</div>
-            <div class="footer-item"><strong>Facebook</strong> Nitec</div>
-            <div class="footer-item"><strong>Threads</strong> @nitec</div>
-            <div class="footer-item"><strong>Telegram</strong> nitec</div>
-            <div class="footer-item"><strong>Pinterest</strong> nitec</div>
-            <div class="footer-item"><strong>LinkedIn</strong> Nitec</div>
+            {% if contacts.youtube %}<div class="footer-item"><strong>YouTube</strong> {{ contacts.youtube }}</div>{% endif %}
+            {% if contacts.instagram %}<div class="footer-item"><strong>Instagram</strong> {{ contacts.instagram }}</div>{% endif %}
+            {% if contacts.tiktok %}<div class="footer-item"><strong>TikTok</strong> {{ contacts.tiktok }}</div>{% endif %}
+            {% if contacts.snapchat %}<div class="footer-item"><strong>Snapchat</strong> {{ contacts.snapchat }}</div>{% endif %}
+            {% if contacts.whatsapp %}<div class="footer-item"><strong>WhatsApp</strong> {{ contacts.whatsapp }}</div>{% endif %}
+            {% if contacts.x %}<div class="footer-item"><strong>X</strong> {{ contacts.x }}</div>{% endif %}
+            {% if contacts.facebook %}<div class="footer-item"><strong>Facebook</strong> {{ contacts.facebook }}</div>{% endif %}
+            {% if contacts.threads %}<div class="footer-item"><strong>Threads</strong> {{ contacts.threads }}</div>{% endif %}
+            {% if contacts.telegram %}<div class="footer-item"><strong>Telegram</strong> {{ contacts.telegram }}</div>{% endif %}
+            {% if contacts.pinterest %}<div class="footer-item"><strong>Pinterest</strong> {{ contacts.pinterest }}</div>{% endif %}
+            {% if contacts.linkedin %}<div class="footer-item"><strong>LinkedIn</strong> {{ contacts.linkedin }}</div>{% endif %}
         </div>
     </div>
 

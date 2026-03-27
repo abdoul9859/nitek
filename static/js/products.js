@@ -15,6 +15,9 @@ let currentFilters = {
     has_variants: null // true/null (UI checkbox)
 };
 let variantCounter = 0;
+let autoOpenedVariant = false; // Flag pour éviter l'ouverture automatique multiple
+let urlSelectedProductId = null;
+let cachedArrivals = []; // Cache des arrivages pour les selects
 // Map nomCategorie -> { requires_variants: boolean }
 
 // Charger les paramètres de stock pour obtenir le seuil de stock faible
@@ -280,6 +283,23 @@ async function initProductsPage() {
         } catch(e) { /* ignore */ }
     })();
 
+    // Appliquer la recherche envoyée depuis la navbar (?q=...) et/ou selected=...
+    // IMPORTANT: on prépare les paramètres AVANT le premier loadProducts() pour
+    // que l'auto-open via matched_variant puisse mettre en évidence la variante.
+    try {
+        const params0 = new URLSearchParams(window.location.search || '');
+        const q0 = (params0.get('q') || '').trim();
+        const selected0 = (params0.get('selected') || '').trim();
+        if (q0) {
+            const input = document.getElementById('searchInput');
+            if (input) input.value = q0;
+            currentFilters.search = q0;
+            currentPage = 1;
+        }
+        urlSelectedProductId = selected0 ? Number(selected0) : null;
+        autoOpenedVariant = false;
+    } catch(e) { /* ignore */ }
+
     loadProducts();
     // Charger en arrière-plan pour rafraîchir le cache local si nécessaire
     loadConditions()
@@ -302,25 +322,92 @@ async function initProductsPage() {
         });
     // setupSearch function is handled in attachFilterListeners
 
-    // Appliquer la recherche envoyée depuis la navbar (?q=...)
-    try {
-        const params = new URLSearchParams(window.location.search || '');
-        const q = (params.get('q') || '').trim();
-        const selectedId = (params.get('selected') || '').trim();
-        if (q) {
-            const input = document.getElementById('searchInput');
-            if (input) input.value = q;
-            currentFilters.search = q;
-            currentPage = 1;
-            try { loadProducts(); } catch(e) {}
-        }
-        if (selectedId) {
-            try { viewProduct(Number(selectedId)); } catch(e) {}
-        }
-    } catch(e) { /* ignore */ }
-
     attachFilterListeners();
+
+    // Load arrivals for the arrival selects
+    loadArrivalsForSelect();
 }
+
+// ===================== ARRIVAL FUNCTIONS =====================
+
+async function loadArrivalsForSelect() {
+    try {
+        const res = await apiRequest('/api/arrivals/?per_page=100&page=1');
+        const data = res.data || {};
+        cachedArrivals = (data.arrivals || []).sort((a, b) => {
+            // Most recent first
+            return new Date(b.created_at || b.arrival_date) - new Date(a.created_at || a.arrival_date);
+        });
+        populateArrivalSelects();
+    } catch (e) {
+        console.warn('Erreur chargement arrivages:', e);
+    }
+}
+
+function populateArrivalSelects() {
+    const optionsHtml = cachedArrivals.map(a => {
+        const colorDot = a.color ? `\u25CF ` : '';
+        const date = a.arrival_date ? new Date(a.arrival_date).toLocaleDateString('fr-FR') : '';
+        const supplier = a.supplier_name ? ` - ${a.supplier_name}` : '';
+        const statusLabel = { pending: 'En attente', received: 'Reçu', partial: 'Partiel', cancelled: 'Annulé' }[a.status] || a.status;
+        return `<option value="${a.arrival_id}" data-color="${a.color || ''}">${colorDot}${a.reference}${supplier} (${date}) [${statusLabel}]</option>`;
+    }).join('');
+
+    // Populate fixed selects (product-level + bulk import)
+    ['productArrivalId', 'bulkArrivalId'].forEach(id => {
+        const sel = document.getElementById(id);
+        if (sel) {
+            const currentVal = sel.value;
+            sel.innerHTML = '<option value="">-- Sélectionner un arrivage --</option>' + optionsHtml;
+            if (currentVal) sel.value = currentVal;
+        }
+    });
+
+    // Populate all variant-level arrival selects
+    document.querySelectorAll('.variant-arrival-select').forEach(sel => {
+        const currentVal = sel.value;
+        sel.innerHTML = '<option value="">-- Sélectionner un arrivage --</option>' + optionsHtml;
+        if (currentVal) sel.value = currentVal;
+    });
+}
+
+function toggleProductArrival() {
+    const toggle = document.getElementById('productArrivalToggle');
+    const selectDiv = document.getElementById('productArrivalSelect');
+    if (toggle && selectDiv) {
+        selectDiv.style.display = toggle.checked ? 'block' : 'none';
+        if (!toggle.checked) {
+            document.getElementById('productArrivalId').value = '';
+        }
+    }
+}
+
+function onProductArrivalChange() {
+    // No-op for now, could show arrival info
+}
+
+function toggleSingleVariantArrival(index) {
+    const toggle = document.getElementById(`variantArrivalToggle_${index}`);
+    const wrapper = document.getElementById(`variantArrivalSelect_${index}`);
+    if (toggle && wrapper) {
+        wrapper.style.display = toggle.checked ? 'block' : 'none';
+        if (!toggle.checked) {
+            const sel = wrapper.querySelector('select');
+            if (sel) sel.value = '';
+        }
+    }
+}
+
+function toggleBulkArrival() {
+    const toggle = document.getElementById('bulkArrivalToggle');
+    const sel = document.getElementById('bulkArrivalId');
+    if (toggle && sel) {
+        sel.style.display = toggle.checked ? 'block' : 'none';
+        if (!toggle.checked) sel.value = '';
+    }
+}
+
+// ===================== END ARRIVAL FUNCTIONS =====================
 
 // Etat de tri courant (par défaut: created_at desc - dernier ajouté en haut)
 let currentSort = { by: 'created_at', dir: 'desc' };
@@ -453,12 +540,48 @@ async function loadProducts() {
         const payload = response.data || { items: [], total: 0 };
         const products = Array.isArray(payload.items) ? payload.items : [];
         const total = Number(payload.total || 0);
+        const matchedVariant = payload.matched_variant || null;
         
         displayProducts(products);
         
         // Pagination basée sur le total retourné par l'API
         totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
         updatePagination();
+        
+        // Si une variante spécifique a été trouvée, ouvrir le produit et mettre en évidence la variante
+        // Mais seulement si on ne l'a pas déjà ouvert automatiquement
+        if (!autoOpenedVariant) {
+            if (matchedVariant && matchedVariant.product_id) {
+                // Si on a selected=..., on priorise le surlignage de la variante trouvée
+                if (urlSelectedProductId != null) {
+                    if (Number(matchedVariant.product_id) === Number(urlSelectedProductId)) {
+                        autoOpenedVariant = true;
+                        setTimeout(() => {
+                            openProductWithVariant(matchedVariant.product_id, matchedVariant.variant_id);
+                        }, 300);
+                    } else {
+                        autoOpenedVariant = true;
+                        setTimeout(() => {
+                            viewProduct(Number(urlSelectedProductId));
+                        }, 300);
+                    }
+                } else {
+                    autoOpenedVariant = true;
+                    setTimeout(() => {
+                        openProductWithVariant(matchedVariant.product_id, matchedVariant.variant_id);
+                    }, 300);
+                }
+            } else if (urlSelectedProductId != null) {
+                // Pas de variante trouvée mais selected=... existe → ouvrir le produit
+                autoOpenedVariant = true;
+                setTimeout(() => {
+                    viewProduct(Number(urlSelectedProductId));
+                }, 300);
+            } else {
+                // Aucun auto-open à faire
+                autoOpenedVariant = false;
+            }
+        }
         
     } catch (error) {
         console.error('Erreur lors du chargement des produits:', error);
@@ -528,7 +651,7 @@ function displayProducts(products) {
     const tbody = document.getElementById('productsTableBody');
     
     if (products.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted">Aucun produit trouvé</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted">Aucun produit trouvé</td></tr>';
         return;
     }
     
@@ -597,6 +720,9 @@ function displayProducts(products) {
                 <td>
                     <span class="badge ${stockBadgeClass}">${stockDisplay}</span>
                     ${conditionBadges}
+                </td>
+                <td>
+                    <span class="badge ${(product.variants_sold || 0) > 0 ? 'bg-success' : 'bg-secondary'}">${product.variants_sold || 0}</span>
                 </td>
                 <td>
                     <small class="text-muted">${barcodeDisplay}</small>
@@ -956,12 +1082,32 @@ function clearProductForm() {
     showProductBarcodeField();
     showQuantityField();
     hideVariantsSection();
+
+    // Reset arrival fields
+    const productArrivalToggle = document.getElementById('productArrivalToggle');
+    if (productArrivalToggle) { productArrivalToggle.checked = false; toggleProductArrival(); }
+    const productArrivalId = document.getElementById('productArrivalId');
+    if (productArrivalId) productArrivalId.value = '';
+
+    // Masquer le bouton d'archivage et le badge (nouveau produit)
+    const archiveBtn = document.getElementById('archiveProductBtn');
+    const archivedBadge = document.getElementById('archivedBadge');
+    if (archiveBtn) archiveBtn.style.display = 'none';
+    if (archivedBadge) archivedBadge.style.display = 'none';
+    
+    // Réinitialiser les variables globales
+    window.currentProductId = null;
+    window.currentProductIsArchived = false;
 }
 
 async function loadProductForEdit(productId) {
     try {
         const response = await apiRequest(`/api/products/id/${productId}`);
         const product = response.data;
+        
+        // Stocker l'état d'archivage pour la fonction toggleArchiveProduct
+        window.currentProductIsArchived = product.is_archived || false;
+        window.currentProductId = productId;
         
         // Remplir le formulaire
         document.getElementById('productId').value = product.product_id;
@@ -977,7 +1123,20 @@ async function loadProductForEdit(productId) {
         document.getElementById('productDescription').value = product.description || '';
         document.getElementById('productNotes').value = product.notes || '';
         populateProductConditionSelect(product.condition || '');
-        
+
+        // Restore arrival state for non-variant product
+        if (product.arrival_id) {
+            const toggle = document.getElementById('productArrivalToggle');
+            if (toggle) {
+                toggle.checked = true;
+                toggleProductArrival();
+                const sel = document.getElementById('productArrivalId');
+                if (sel) sel.value = product.arrival_id;
+            }
+        }
+
+        // Variant arrival states are handled per-variant in createVariantForm()
+
         // Load and display existing product image
         if (product.image_path) {
             const preview = document.getElementById('productImagePreview');
@@ -998,6 +1157,9 @@ async function loadProductForEdit(productId) {
         // Puis charger les variantes avec protection (après que les attributs de catégorie soient chargés)
         loadVariants(product.variants || [], soldVariantIds);
 
+        // Mettre à jour l'affichage du statut d'archivage
+        updateArchiveUI(product.is_archived || false);
+
         // S'assurer que le modal est visible
         try { bootstrap.Modal.getOrCreateInstance(document.getElementById('productModal')).show(); } catch(e) {}
         
@@ -1007,12 +1169,75 @@ async function loadProductForEdit(productId) {
     }
 }
 
+// Mettre à jour l'interface pour l'état d'archivage
+function updateArchiveUI(isArchived) {
+    const archiveBtn = document.getElementById('archiveProductBtn');
+    const archiveBtnText = document.getElementById('archiveBtnText');
+    const archivedBadge = document.getElementById('archivedBadge');
+    
+    if (archiveBtn) {
+        archiveBtn.style.display = 'inline-block';
+        if (isArchived) {
+            archiveBtn.className = 'btn btn-outline-warning';
+            archiveBtnText.textContent = 'Désarchiver';
+        } else {
+            archiveBtn.className = 'btn btn-warning';
+            archiveBtnText.textContent = 'Archiver';
+        }
+    }
+    
+    if (archivedBadge) {
+        archivedBadge.style.display = isArchived ? 'inline-block' : 'none';
+    }
+}
+
+// Archiver/Désarchiver un produit
+async function toggleArchiveProduct() {
+    const productId = window.currentProductId;
+    if (!productId) {
+        showAlert('Aucun produit sélectionné', 'warning');
+        return;
+    }
+    
+    const isArchived = window.currentProductIsArchived || false;
+    const actionText = isArchived ? 'désarchiver' : 'archiver';
+    const confirmText = isArchived 
+        ? 'Voulez-vous désarchiver ce produit ? Il réapparaîtra dans la liste des produits actifs.'
+        : 'Voulez-vous archiver ce produit ? Il sera masqué de la liste des produits actifs mais pourra être retrouvé dans les archives.';
+    
+    if (!confirm(confirmText)) {
+        return;
+    }
+    
+    try {
+        const response = await apiRequest(`/api/products/id/${productId}/archive`, {
+            method: 'POST'
+        });
+        
+        if (response.data) {
+            const newArchivedState = response.data.is_archived;
+            window.currentProductIsArchived = newArchivedState;
+            updateArchiveUI(newArchivedState);
+            
+            const successText = newArchivedState ? 'Produit archivé avec succès' : 'Produit désarchivé avec succès';
+            showAlert(successText, 'success');
+            
+            // Rafraîchir la liste des produits pour refléter le changement
+            loadProducts();
+        }
+    } catch (error) {
+        console.error('Erreur lors de l\'archivage:', error);
+        showAlert('Erreur lors de l\'archivage du produit', 'danger');
+    }
+}
+
 function loadVariants(variants, soldVariantIds = new Set()) {
     const variantsList = document.getElementById('variantsList');
     variantCounter = 0;
     
     if (variants.length === 0) {
         variantsList.innerHTML = '<p class="text-muted text-center">Aucune variante ajoutée</p>';
+        updateVariantStats();
         return;
     }
     
@@ -1023,6 +1248,10 @@ function loadVariants(variants, soldVariantIds = new Set()) {
     });
     
     variantsList.innerHTML = html;
+    
+    // Mettre à jour les stats
+    updateVariantStats();
+    
     // Injecter les attributs de catégorie dans chaque carte déjà rendue
     // Seulement si les attributs de catégorie sont déjà chargés ET pas encore rendus
     if (currentCategoryAttributes && currentCategoryAttributes.length > 0) {
@@ -1043,6 +1272,14 @@ function loadVariants(variants, soldVariantIds = new Set()) {
             }, 100);
         }
     });
+    
+    // Si beaucoup de variantes, les replier par défaut
+    if (variants.length > 5) {
+        allVariantsExpanded = false;
+        setTimeout(() => {
+            toggleAllVariants();
+        }, 100);
+    }
 }
 
 // Fonction appelée lors du changement de catégorie (selon les mémoires)
@@ -1057,10 +1294,12 @@ function onCategoryChange() {
         showQuantityField();
         hideVariantsSection();
         showProductConditionGroup();
+        const ag = document.getElementById('productArrivalGroup');
+        if (ag) ag.style.display = 'block';
         renderCategoryAttributesPreview([]);
         return;
     }
-    
+
     // Vérification de sécurité : si la config n'est pas encore chargée, utiliser un comportement par défaut
     if (Object.keys(categoryConfigByName).length === 0) {
         console.log('onCategoryChange - Config vide, utilisation du comportement par défaut (pas de variantes)');
@@ -1069,12 +1308,15 @@ function onCategoryChange() {
         showQuantityField();
         hideVariantsSection();
         showProductConditionGroup();
+        const ag2 = document.getElementById('productArrivalGroup');
+        if (ag2) ag2.style.display = 'block';
         renderCategoryAttributesPreview([]);
         return;
     }
     
     const requiresVariants = !!(categoryConfigByName[category] && categoryConfigByName[category].requires_variants);
     
+    const arrivalGroup = document.getElementById('productArrivalGroup');
     if (requiresVariants) {
         // Masquer le champ code-barres produit et afficher le message d'aide
         hideProductBarcodeField();
@@ -1082,6 +1324,8 @@ function onCategoryChange() {
         document.getElementById('productBarcode').value = ''; // Effacer la valeur
         showVariantsSection();
         hideProductConditionGroup();
+        // Hide product-level arrival (variants have their own)
+        if (arrivalGroup) arrivalGroup.style.display = 'none';
     } else {
         // Afficher le champ code-barres produit
         showProductBarcodeField();
@@ -1092,6 +1336,8 @@ function onCategoryChange() {
         if (variantsList) variantsList.innerHTML = '<p class="text-muted text-center">Aucune variante ajoutée</p>';
         variantCounter = 0;
         showProductConditionGroup();
+        // Show product-level arrival
+        if (arrivalGroup) arrivalGroup.style.display = 'block';
     }
 
     // Charger et afficher les attributs de la catégorie
@@ -1172,16 +1418,161 @@ function addVariant() {
         variantsList.innerHTML = '';
     }
     
-    const variantHtml = createVariantForm(null, variantCounter++, false);
+    // Calculer l'index basé sur le nombre de variantes existantes
+    const existingVariants = variantsList.querySelectorAll('.variant-card');
+    const newIndex = existingVariants.length;
+    
+    const variantHtml = createVariantForm(null, newIndex, false);
     variantsList.insertAdjacentHTML('beforeend', variantHtml);
+    
+    // Mettre à jour les stats
+    updateVariantStats();
+    
     // Après insertion, injecter les attributs de catégorie pour cette variante
     // Seulement si les attributs de catégorie sont déjà chargés
     if (currentCategoryAttributes && currentCategoryAttributes.length > 0) {
         // Utiliser setTimeout pour s'assurer que le DOM est mis à jour avant d'appeler renderVariantCategoryAttributes
         setTimeout(() => {
-            renderVariantCategoryAttributes(variantCounter - 1);
+            renderVariantCategoryAttributes(newIndex);
         }, 0);
     }
+}
+
+function addMultipleVariants(inputId) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    
+    let count = parseInt(input.value) || 1;
+    if (count < 1) count = 1;
+    if (count > 100) count = 100;
+    
+    for (let i = 0; i < count; i++) {
+        addVariant();
+    }
+    
+    // Réinitialiser le champ à 1
+    input.value = 1;
+}
+
+function showBulkImeiModal() {
+    const modal = new bootstrap.Modal(document.getElementById('bulkImeiModal'));
+    modal.show();
+    
+    // Écouter les changements dans le textarea pour compter les IMEI
+    const textarea = document.getElementById('bulkImeiInput');
+    const counter = document.getElementById('bulkImeiCount');
+    
+    textarea.addEventListener('input', function() {
+        const lines = textarea.value.split('\n').filter(line => line.trim().length > 0);
+        counter.textContent = `${lines.length} IMEI détecté(s)`;
+    });
+}
+
+function importBulkImei() {
+    const textarea = document.getElementById('bulkImeiInput');
+    const barcodeOption = document.getElementById('bulkBarcodeOption').value;
+    const conditionOption = document.getElementById('bulkConditionOption').value;
+
+    // Get bulk arrival option
+    const bulkArrivalToggle = document.getElementById('bulkArrivalToggle');
+    const bulkArrivalId = document.getElementById('bulkArrivalId');
+    const selectedArrivalId = (bulkArrivalToggle && bulkArrivalToggle.checked && bulkArrivalId)
+        ? parseInt(bulkArrivalId.value) || null
+        : null;
+
+    const imeis = textarea.value.split('\n')
+        .map(line => line.trim())
+        .filter(line => line.length > 0);
+
+    if (imeis.length === 0) {
+        showAlert('Aucun IMEI à importer', 'warning');
+        return;
+    }
+
+    if (imeis.length > 500) {
+        showAlert('Maximum 500 IMEI à la fois', 'warning');
+        return;
+    }
+
+    // Créer les variantes
+    const variantsList = document.getElementById('variantsList');
+    if (variantsList.innerHTML.includes('Aucune variante')) {
+        variantsList.innerHTML = '';
+    }
+
+    const newCardIndices = [];
+
+    imeis.forEach(imei => {
+        const existingVariants = variantsList.querySelectorAll('.variant-card');
+        const newIndex = existingVariants.length;
+        newCardIndices.push(newIndex);
+
+        const variantHtml = createVariantForm(null, newIndex, false);
+        variantsList.insertAdjacentHTML('beforeend', variantHtml);
+
+        // Remplir l'IMEI
+        const imeiInput = variantsList.querySelector(`input[name="variant_${newIndex}_imei"]`);
+        if (imeiInput) {
+            imeiInput.value = imei;
+        }
+
+        // Générer le code-barres si demandé
+        if (barcodeOption === 'auto') {
+            const barcodeInput = variantsList.querySelector(`input[name="variant_${newIndex}_barcode"]`);
+            if (barcodeInput) {
+                const timestamp = Date.now();
+                const random = Math.floor(Math.random() * 10000);
+                const barcode = `${timestamp}${random}`.slice(-13);
+                barcodeInput.value = barcode;
+            }
+        }
+
+        // Définir l'état si spécifié
+        if (conditionOption) {
+            const conditionSelect = variantsList.querySelector(`select[name="variant_${newIndex}_condition"]`);
+            if (conditionSelect) {
+                conditionSelect.value = conditionOption;
+            }
+        }
+
+        // Injecter les attributs de catégorie
+        if (currentCategoryAttributes && currentCategoryAttributes.length > 0) {
+            setTimeout(() => {
+                renderVariantCategoryAttributes(newIndex);
+            }, 0);
+        }
+    });
+
+    // If arrival selected via bulk, enable toggle + set select on each new variant
+    if (selectedArrivalId) {
+        setTimeout(() => {
+            newCardIndices.forEach(idx => {
+                const toggle = document.getElementById(`variantArrivalToggle_${idx}`);
+                if (toggle) {
+                    toggle.checked = true;
+                    toggleSingleVariantArrival(idx);
+                    const sel = document.querySelector(`.variant-card[data-variant-index="${idx}"] .variant-arrival-select`);
+                    if (sel) sel.value = selectedArrivalId;
+                }
+            });
+        }, 50);
+    }
+
+    // Fermer le modal et réinitialiser
+    const modal = bootstrap.Modal.getInstance(document.getElementById('bulkImeiModal'));
+    if (modal) modal.hide();
+
+    textarea.value = '';
+    document.getElementById('bulkImeiCount').textContent = '0 IMEI détecté(s)';
+    document.getElementById('bulkBarcodeOption').value = 'none';
+    document.getElementById('bulkConditionOption').value = '';
+    if (bulkArrivalToggle) bulkArrivalToggle.checked = false;
+    if (bulkArrivalId) { bulkArrivalId.value = ''; bulkArrivalId.style.display = 'none'; }
+
+    // Mettre à jour les stats
+    updateVariantStats();
+
+    showAlert(`${imeis.length} variante(s) créée(s) avec succès`, 'success');
 }
 
 function createVariantForm(variant = null, index, isSold = false) {
@@ -1189,37 +1580,61 @@ function createVariantForm(variant = null, index, isSold = false) {
         imei_serial: '',
         barcode: '',
         condition: '',
+        arrival_id: null,
+        arrival_reference: null,
+        arrival_color: null,
         attributes: []
     };
-    
-    
+
+
     const disabledAttr = isSold ? 'disabled' : '';
     const soldBadge = isSold ? '<span class="badge bg-warning ms-2">VENDUE</span>' : '';
     const soldClass = isSold ? 'border-warning' : '';
-    
+
+    // Arrival info
+    const hasArrival = !!variantData.arrival_id;
+    const arrivalBadge = hasArrival
+        ? `<span class="badge bg-light text-dark ms-2 border" title="Arrivage"><span class="arrival-color-dot me-1" style="background:${variantData.arrival_color || '#ccc'}"></span>${variantData.arrival_reference || ''}</span>`
+        : '';
+
+    // Build arrival options from cached arrivals
+    const arrivalOptionsHtml = cachedArrivals.map(a => {
+        const colorDot = a.color ? `\u25CF ` : '';
+        const date = a.arrival_date ? new Date(a.arrival_date).toLocaleDateString('fr-FR') : '';
+        const supplier = a.supplier_name ? ` - ${a.supplier_name}` : '';
+        const statusLabel = { pending: 'En attente', received: 'Reçu', partial: 'Partiel', cancelled: 'Annulé' }[a.status] || a.status;
+        const selected = variantData.arrival_id == a.arrival_id ? 'selected' : '';
+        return `<option value="${a.arrival_id}" data-color="${a.color || ''}" ${selected}>${colorDot}${a.reference}${supplier} (${date}) [${statusLabel}]</option>`;
+    }).join('');
+
     return `
-        <div class="card mb-3 variant-card ${soldClass}" data-variant-index="${index}">
-            <div class="card-header d-flex justify-content-between align-items-center">
-                <h6 class="mb-0">Variante #${index + 1}${soldBadge}</h6>
-                <button type="button" class="btn btn-sm btn-outline-danger" onclick="removeVariant(this)" ${disabledAttr}>
-                    <i class="bi bi-trash"></i>
-                </button>
+        <div class="card mb-3 variant-card ${soldClass}" data-variant-index="${index}" data-arrival-id="${variantData.arrival_id || ''}">
+            <div class="card-header d-flex justify-content-between align-items-center" style="cursor: pointer;" onclick="toggleVariantCollapse(${index})">
+                <div class="d-flex align-items-center">
+                    <i class="bi bi-chevron-down me-2 toggle-icon"></i>
+                    <h6 class="mb-0">Variante #${index + 1}${soldBadge}${arrivalBadge}</h6>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <button type="button" class="btn btn-sm btn-outline-danger" onclick="event.stopPropagation(); removeVariant(this)" ${disabledAttr}>
+                        <i class="bi bi-trash"></i>
+                    </button>
+                </div>
             </div>
             <div class="card-body">
                 ${isSold ? '<div class="alert alert-warning alert-sm mb-3"><i class="bi bi-exclamation-triangle me-2"></i>Cette variante est vendue et ne peut pas être modifiée</div>' : ''}
                 <div class="row">
                     <div class="col-md-6">
                         <label class="form-label">IMEI/Numéro de série *</label>
-                        <input type="text" class="form-control" 
-                               name="variant_${index}_imei" 
-                               value="${variantData.imei_serial}" 
+                        <input type="text" class="form-control"
+                               name="variant_${index}_imei"
+                               value="${variantData.imei_serial}"
                                required ${disabledAttr}>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label">Code-barres variante</label>
                         <div class="input-group">
-                            <input type="text" class="form-control" 
-                                   name="variant_${index}_barcode" 
+                            <input type="text" class="form-control"
+                                   name="variant_${index}_barcode"
                                    value="${variantData.barcode || ''}" ${disabledAttr}>
                             <button type="button" class="btn btn-outline-secondary" onclick="generateVariantBarcode(${index})" title="Générer un code-barres" ${disabledAttr}>
                                 <i class="bi bi-upc-scan"></i>
@@ -1236,7 +1651,26 @@ function createVariantForm(variant = null, index, isSold = false) {
                         </select>
                     </div>
                 </div>
-                
+
+                <!-- Arrivage de la variante -->
+                <div class="mt-3 variant-arrival-section">
+                    <div class="form-check form-switch mb-2">
+                        <input class="form-check-input variant-arrival-toggle" type="checkbox"
+                               id="variantArrivalToggle_${index}"
+                               onchange="toggleSingleVariantArrival(${index})"
+                               ${hasArrival ? 'checked' : ''} ${disabledAttr}>
+                        <label class="form-check-label" for="variantArrivalToggle_${index}">
+                            <i class="bi bi-truck me-1"></i>Lier à un arrivage
+                        </label>
+                    </div>
+                    <div class="variant-arrival-select-wrapper" id="variantArrivalSelect_${index}" style="display:${hasArrival ? 'block' : 'none'}">
+                        <select class="form-select form-select-sm variant-arrival-select" name="variant_${index}_arrival_id" ${disabledAttr}>
+                            <option value="">-- Sélectionner un arrivage --</option>
+                            ${arrivalOptionsHtml}
+                        </select>
+                    </div>
+                </div>
+
                 <!-- Attributs de la catégorie (dynamiques) -->
                 <div class="mt-3">
                     <label class="form-label mb-2">Attributs de la catégorie</label>
@@ -1254,11 +1688,232 @@ function removeVariant(button) {
     const variantCard = button.closest('.variant-card');
     variantCard.remove();
     
+    // Mettre à jour les stats
+    updateVariantStats();
+    
     // Vérifier s'il reste des variantes
     const variantsList = document.getElementById('variantsList');
     if (variantsList.children.length === 0) {
         variantsList.innerHTML = '<p class="text-muted text-center">Aucune variante ajoutée</p>';
+        return;
     }
+    
+    // Renuméroter toutes les variantes restantes
+    const remainingVariants = variantsList.querySelectorAll('.variant-card');
+    remainingVariants.forEach((card, newIndex) => {
+        // Mettre à jour l'attribut data-variant-index
+        card.setAttribute('data-variant-index', newIndex);
+        
+        // Mettre à jour le titre de la variante
+        const header = card.querySelector('.card-header h6');
+        if (header) {
+            const soldBadge = header.querySelector('.badge');
+            const badgeHtml = soldBadge ? soldBadge.outerHTML : '';
+            header.innerHTML = `Variante #${newIndex + 1}${badgeHtml}`;
+        }
+        
+        // Mettre à jour les noms des champs input
+        const imeiInput = card.querySelector('input[name^="variant_"][name$="_imei"]');
+        if (imeiInput) imeiInput.name = `variant_${newIndex}_imei`;
+        
+        const barcodeInput = card.querySelector('input[name^="variant_"][name$="_barcode"]');
+        if (barcodeInput) barcodeInput.name = `variant_${newIndex}_barcode`;
+        
+        const conditionSelect = card.querySelector('select[name^="variant_"][name$="_condition"]');
+        if (conditionSelect) conditionSelect.name = `variant_${newIndex}_condition`;
+        
+        // Mettre à jour l'ID du conteneur d'attributs
+        const attrContainer = card.querySelector('[id^="cat_attributes_"]');
+        if (attrContainer) attrContainer.id = `cat_attributes_${newIndex}`;
+        
+        // Mettre à jour les IDs et noms des inputs d'attributs
+        const attrInputs = card.querySelectorAll('[id^="v"][data-variant-attr-input="1"]');
+        attrInputs.forEach(input => {
+            const attrName = input.getAttribute('data-attr-name');
+            const oldId = input.id;
+            const attrNumber = oldId.match(/_attr_(\d+)$/)?.[1];
+            if (attrNumber) {
+                input.id = `v${newIndex}_attr_${attrNumber}`;
+            }
+        });
+        
+        // Mettre à jour le onclick du bouton de génération de code-barres
+        const barcodeBtn = card.querySelector('button[onclick^="generateVariantBarcode"]');
+        if (barcodeBtn) {
+            barcodeBtn.setAttribute('onclick', `generateVariantBarcode(${newIndex})`);
+        }
+    });
+}
+
+// État des filtres de variantes
+let variantFilters = {
+    search: '',
+    status: '',  // 'available', 'sold', ''
+    condition: ''  // 'neuf', 'occasion', 'venant', ''
+};
+
+// État du collapse des variantes
+let allVariantsExpanded = false;
+
+function updateVariantStats() {
+    const variantCards = document.querySelectorAll('.variant-card');
+    let available = 0;
+    let sold = 0;
+    
+    variantCards.forEach(card => {
+        const isSold = card.classList.contains('border-warning') || card.querySelector('.badge.bg-warning');
+        if (isSold) {
+            sold++;
+        } else {
+            available++;
+        }
+    });
+    
+    const total = variantCards.length;
+    
+    // Mettre à jour les badges
+    const availableEl = document.getElementById('availableCount');
+    const soldEl = document.getElementById('soldCount');
+    const totalEl = document.getElementById('totalCount');
+    const badgeEl = document.getElementById('variantCountBadge');
+    
+    if (availableEl) availableEl.textContent = available;
+    if (soldEl) soldEl.textContent = sold;
+    if (totalEl) totalEl.textContent = total;
+    if (badgeEl) badgeEl.textContent = total;
+}
+
+function toggleVariantCollapse(index) {
+    const card = document.querySelector(`.variant-card[data-variant-index="${index}"]`);
+    if (!card) return;
+    
+    const body = card.querySelector('.card-body');
+    const header = card.querySelector('.card-header');
+    
+    if (body.style.display === 'none') {
+        body.style.display = '';
+        header.classList.remove('collapsed');
+    } else {
+        body.style.display = 'none';
+        header.classList.add('collapsed');
+    }
+}
+
+function toggleAllVariants() {
+    const variantCards = document.querySelectorAll('.variant-card');
+    allVariantsExpanded = !allVariantsExpanded;
+    
+    variantCards.forEach(card => {
+        const body = card.querySelector('.card-body');
+        const header = card.querySelector('.card-header');
+        
+        if (allVariantsExpanded) {
+            body.style.display = '';
+            header.classList.remove('collapsed');
+        } else {
+            body.style.display = 'none';
+            header.classList.add('collapsed');
+        }
+    });
+    
+    // Mettre à jour le texte du bouton
+    const toggleText = document.getElementById('toggleAllText');
+    if (toggleText) {
+        toggleText.textContent = allVariantsExpanded ? 'Tout replier' : 'Tout déplier';
+    }
+}
+
+function filterVariants() {
+    const searchInput = document.getElementById('variantSearchInput');
+    const statusFilter = document.getElementById('variantStatusFilter');
+    const conditionFilter = document.getElementById('variantConditionFilter');
+    
+    if (!searchInput) return;
+    
+    // Récupérer les valeurs des filtres
+    variantFilters.search = searchInput.value.toLowerCase().trim();
+    variantFilters.status = statusFilter ? statusFilter.value : '';
+    variantFilters.condition = conditionFilter ? conditionFilter.value : '';
+    
+    const variantCards = document.querySelectorAll('.variant-card');
+    let visibleCount = 0;
+    
+    variantCards.forEach(card => {
+        const index = card.dataset.variantIndex;
+        const imeiInput = card.querySelector(`input[name="variant_${index}_imei"]`);
+        const barcodeInput = card.querySelector(`input[name="variant_${index}_barcode"]`);
+        const conditionSelect = card.querySelector(`select[name="variant_${index}_condition"]`);
+        
+        const imeiValue = imeiInput ? imeiInput.value.toLowerCase() : '';
+        const barcodeValue = barcodeInput ? barcodeInput.value.toLowerCase() : '';
+        const conditionValue = conditionSelect ? conditionSelect.value : '';
+        
+        // Vérifier si la variante est vendue
+        const isSold = card.classList.contains('border-warning') || card.querySelector('.badge.bg-warning');
+        
+        // Filtre de recherche
+        const matchesSearch = !variantFilters.search || 
+                              imeiValue.includes(variantFilters.search) || 
+                              barcodeValue.includes(variantFilters.search);
+        
+        // Filtre de statut (vendu/disponible)
+        let matchesStatus = true;
+        if (variantFilters.status === 'sold') {
+            matchesStatus = isSold;
+        } else if (variantFilters.status === 'available') {
+            matchesStatus = !isSold;
+        }
+        
+        // Filtre d'état (condition)
+        let matchesCondition = true;
+        if (variantFilters.condition) {
+            matchesCondition = conditionValue === variantFilters.condition;
+        }
+        
+        // Appliquer les filtres
+        const matches = matchesSearch && matchesStatus && matchesCondition;
+        
+        if (matches) {
+            card.style.display = '';
+            visibleCount++;
+        } else {
+            card.style.display = 'none';
+        }
+    });
+    
+    // Afficher un message si aucune variante ne correspond
+    const variantsList = document.getElementById('variantsList');
+    const noResultsMsg = variantsList.querySelector('.no-results-message');
+    
+    if (visibleCount === 0 && variantCards.length > 0) {
+        if (!noResultsMsg) {
+            const msg = document.createElement('p');
+            msg.className = 'text-muted text-center no-results-message';
+            msg.textContent = 'Aucune variante ne correspond à votre recherche';
+            variantsList.appendChild(msg);
+        }
+    } else {
+        if (noResultsMsg) {
+            noResultsMsg.remove();
+        }
+    }
+    
+    // Mettre à jour les stats
+    updateVariantStats();
+}
+
+function resetVariantFilters() {
+    const searchInput = document.getElementById('variantSearchInput');
+    const statusFilter = document.getElementById('variantStatusFilter');
+    const conditionFilter = document.getElementById('variantConditionFilter');
+    
+    if (searchInput) searchInput.value = '';
+    if (statusFilter) statusFilter.value = '';
+    if (conditionFilter) conditionFilter.value = '';
+    
+    variantFilters = { search: '', status: '', condition: '' };
+    
+    filterVariants();
 }
 
 
@@ -1273,13 +1928,21 @@ function serializeVariants() {
         const condSelect = card.querySelector(`select[name="variant_${index}_condition"]`);
         
         if (imeiInput && imeiInput.value.trim()) {
+            // Determine arrival_id from the variant's own select
+            let variantArrivalId = null;
+            const arrivalToggle = card.querySelector('.variant-arrival-toggle');
+            if (arrivalToggle && arrivalToggle.checked) {
+                const arrivalSelect = card.querySelector('.variant-arrival-select');
+                variantArrivalId = arrivalSelect ? (parseInt(arrivalSelect.value) || null) : null;
+            }
+
             const variant = {
                 imei_serial: imeiInput.value.trim(),
                 barcode: barcodeInput && barcodeInput.value.trim() ? barcodeInput.value.trim() : null,
                 condition: condSelect && condSelect.value ? condSelect.value : null,
+                arrival_id: variantArrivalId,
                 attributes: []
             };
-            
 
             // Sérialiser les attributs de catégorie (nouveau système)
             const catAttrInputs = card.querySelectorAll('[data-variant-attr-input="1"]');
@@ -1314,17 +1977,111 @@ function serializeVariants() {
     return variants;
 }
 
+// --- Duplicate variant detection & highlighting ---
+function clearVariantDuplicateHighlights() {
+    document.querySelectorAll('.variant-card .duplicate-highlight').forEach(el => {
+        el.classList.remove('duplicate-highlight', 'border-danger');
+        el.style.removeProperty('box-shadow');
+    });
+    document.querySelectorAll('.variant-card .duplicate-badge').forEach(el => el.remove());
+}
+
+function highlightVariantDuplicates(duplicateImeis, duplicateBarcodes) {
+    clearVariantDuplicateHighlights();
+    const cards = document.querySelectorAll('.variant-card');
+    let firstBadCard = null;
+
+    cards.forEach(card => {
+        const index = card.dataset.variantIndex;
+        const imeiInput = card.querySelector(`input[name="variant_${index}_imei"]`);
+        const barcodeInput = card.querySelector(`input[name="variant_${index}_barcode"]`);
+        let hasDup = false;
+
+        if (imeiInput && duplicateImeis.includes(imeiInput.value.trim())) {
+            imeiInput.classList.add('duplicate-highlight', 'border-danger');
+            imeiInput.style.boxShadow = '0 0 0 0.2rem rgba(220, 53, 69, 0.25)';
+            if (!imeiInput.parentElement.querySelector('.duplicate-badge')) {
+                imeiInput.insertAdjacentHTML('afterend',
+                    '<small class="duplicate-badge text-danger d-block mt-1"><i class="bi bi-exclamation-triangle-fill me-1"></i>IMEI en double</small>');
+            }
+            hasDup = true;
+        }
+        if (barcodeInput && duplicateBarcodes.includes(barcodeInput.value.trim())) {
+            barcodeInput.classList.add('duplicate-highlight', 'border-danger');
+            barcodeInput.style.boxShadow = '0 0 0 0.2rem rgba(220, 53, 69, 0.25)';
+            if (!barcodeInput.closest('.input-group').querySelector('.duplicate-badge')) {
+                barcodeInput.closest('.input-group').insertAdjacentHTML('afterend',
+                    '<small class="duplicate-badge text-danger d-block mt-1"><i class="bi bi-exclamation-triangle-fill me-1"></i>Code-barres en double</small>');
+            }
+            hasDup = true;
+        }
+        if (hasDup) {
+            card.classList.add('border-danger');
+            card.style.boxShadow = '0 0 0 0.15rem rgba(220, 53, 69, 0.3)';
+            // Expand collapsed card so user can see the duplicate
+            const body = card.querySelector('.card-body');
+            if (body && body.style.display === 'none') {
+                body.style.display = '';
+            }
+            if (!firstBadCard) firstBadCard = card;
+        }
+    });
+
+    if (firstBadCard) {
+        firstBadCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+}
+
+function checkVariantDuplicatesClientSide() {
+    const cards = document.querySelectorAll('.variant-card');
+    const imeiMap = {};
+    const barcodeMap = {};
+
+    cards.forEach(card => {
+        const index = card.dataset.variantIndex;
+        const imeiInput = card.querySelector(`input[name="variant_${index}_imei"]`);
+        const barcodeInput = card.querySelector(`input[name="variant_${index}_barcode"]`);
+
+        const imei = imeiInput ? imeiInput.value.trim() : '';
+        const barcode = barcodeInput ? barcodeInput.value.trim() : '';
+
+        if (imei) {
+            if (!imeiMap[imei]) imeiMap[imei] = 0;
+            imeiMap[imei]++;
+        }
+        if (barcode) {
+            if (!barcodeMap[barcode]) barcodeMap[barcode] = 0;
+            barcodeMap[barcode]++;
+        }
+    });
+
+    const dupImeis = Object.keys(imeiMap).filter(k => imeiMap[k] > 1);
+    const dupBarcodes = Object.keys(barcodeMap).filter(k => barcodeMap[k] > 1);
+
+    if (dupImeis.length || dupBarcodes.length) {
+        highlightVariantDuplicates(dupImeis, dupBarcodes);
+        const parts = [];
+        if (dupImeis.length) parts.push(`IMEI en double: ${dupImeis.join(', ')}`);
+        if (dupBarcodes.length) parts.push(`Codes-barres en double: ${dupBarcodes.join(', ')}`);
+        showAlert(parts.join(' | '), 'danger', 10000);
+        return true; // has duplicates
+    }
+    return false;
+}
+
 async function saveProduct() {
     try {
+        clearVariantDuplicateHighlights();
+
         if (!validateForm('productForm')) {
             showAlert('Veuillez remplir tous les champs obligatoires', 'warning');
             return;
         }
-        
+
         const productId = document.getElementById('productId').value;
         const selectedCategory = document.getElementById('productCategory').value;
         const requiresVariants = !!(categoryConfigByName[selectedCategory] && categoryConfigByName[selectedCategory].requires_variants);
-        
+
         // Validation stricte des attributs requis par variante si la catégorie l'exige
         if (requiresVariants) {
             const validation = validateVariantCategoryAttributes();
@@ -1333,6 +2090,10 @@ async function saveProduct() {
                 // Scroll vers la carte fautive
                 const badCard = document.querySelector(`.variant-card[data-variant-index="${validation.cardIndex}"]`);
                 if (badCard && badCard.scrollIntoView) badCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return;
+            }
+            // Vérification des doublons côté client
+            if (checkVariantDuplicatesClientSide()) {
                 return;
             }
         }
@@ -1357,6 +2118,7 @@ async function saveProduct() {
             description: document.getElementById('productDescription').value.trim() || null,
             notes: document.getElementById('productNotes').value.trim() || null,
             condition: requiresVariants ? null : (document.getElementById('productCondition').value || null),
+            arrival_id: !requiresVariants ? (parseInt(document.getElementById('productArrivalId')?.value) || null) : null,
             variants: variants
         };
 
@@ -1412,16 +2174,212 @@ async function saveProduct() {
     } catch (error) {
         console.error('Erreur lors de la sauvegarde:', error);
         let errorMessage = 'Erreur lors de la sauvegarde du produit';
-        
+
         if (error.response && error.response.data && error.response.data.detail) {
-            errorMessage = error.response.data.detail;
+            const detail = error.response.data.detail;
+            if (typeof detail === 'object' && detail.message) {
+                errorMessage = detail.message;
+                const dupImeis = detail.duplicate_imeis || [];
+                const dupBarcodes = detail.duplicate_barcodes || [];
+                if (dupImeis.length || dupBarcodes.length) {
+                    highlightVariantDuplicates(dupImeis, dupBarcodes);
+                    const parts = [];
+                    if (dupImeis.length) parts.push(`IMEI: ${dupImeis.join(', ')}`);
+                    if (dupBarcodes.length) parts.push(`Codes-barres: ${dupBarcodes.join(', ')}`);
+                    errorMessage += ' — ' + parts.join(' | ');
+                }
+            } else {
+                errorMessage = detail;
+            }
         }
-        
-        showAlert(errorMessage, 'danger');
+
+        showAlert(errorMessage, 'danger', 10000);
     }
 }
 
 async function viewProduct(productId) {
+    try {
+        const response = await apiRequest(`/api/products/id/${productId}`);
+        const product = response.data;
+        
+        let html = `
+            <div class="row">
+                ${product.image_path ? `
+                <div class="col-12 mb-3 text-center">
+                    <img src="/${product.image_path}" alt="${product.name}"
+                         style="max-width: 300px; max-height: 300px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+                </div>
+                ` : ''}
+                <div class="col-md-6">
+                    <h6>Informations générales</h6>
+                    <table class="table table-sm">
+                        <tr><td><strong>Nom:</strong></td><td>${product.name}</td></tr>
+                        <tr><td><strong>Catégorie:</strong></td><td>${product.category || '-'}</td></tr>
+                        <tr><td><strong>Marque:</strong></td><td>${product.brand || '-'}</td></tr>
+                        <tr><td><strong>Modèle:</strong></td><td>${product.model || '-'}</td></tr>
+                        <tr><td><strong>Prix unitaire:</strong></td><td>${formatCurrency(product.price)}</td></tr>
+                        <tr><td><strong>Prix en gros:</strong></td><td>${product.wholesale_price ? formatCurrency(product.wholesale_price) : '-'}</td></tr>
+                        ${window.authManager && window.authManager.isAdmin() ? `<tr><td><strong>Prix d'achat:</strong></td><td>${formatCurrency(product.purchase_price)}</td></tr>` : ''}
+                        <tr><td><strong>État:</strong></td><td>${product.condition || '-'}</td></tr>
+                        <tr><td><strong>Stock:</strong></td><td>${product.quantity} unités</td></tr>
+                        <tr><td><strong>Code-barres:</strong></td><td>${product.barcode || '-'}</td></tr>
+                    </table>
+                </div>
+                <div class="col-md-6">
+                    <h6>Description</h6>
+                    <p>${product.description || 'Aucune description'}</p>
+                    <h6>Notes</h6>
+                    <p>${product.notes || 'Aucune note'}</p>
+                </div>
+            </div>
+        `;
+        
+        if (product.variants && product.variants.length > 0) {
+            const availableCount = (product.variants || []).filter(v => !v.is_sold).length;
+
+            // Build arrival filter options from variants
+            const arrivalRefs = {};
+            (product.variants || []).forEach(v => {
+                if (v.arrival_id && v.arrival_reference) {
+                    arrivalRefs[v.arrival_id] = { ref: v.arrival_reference, color: v.arrival_color };
+                }
+            });
+            const arrivalFilterOpts = Object.entries(arrivalRefs).map(([id, a]) =>
+                `<option value="${id}">${a.ref}</option>`
+            ).join('');
+
+            html += `
+                <hr>
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="mb-0">Variantes (${availableCount})</h6>
+                    ${arrivalFilterOpts ? `
+                    <select class="form-select form-select-sm" style="width:auto" onchange="filterVariantsByArrival(this.value)">
+                        <option value="">Tous les arrivages</option>
+                        ${arrivalFilterOpts}
+                    </select>` : ''}
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm">
+                        <thead>
+                            <tr>
+                                <th>IMEI/Série</th>
+                                <th>Code-barres</th>
+                                <th>État</th>
+                                <th>Attributs</th>
+                                <th>Arrivage</th>
+                                <th>Statut</th>
+                            </tr>
+                        </thead>
+                        <tbody id="variantsTbody">
+            `;
+
+            product.variants.forEach(variant => {
+                let attributesText = '';
+                if (variant.attributes && variant.attributes.length > 0) {
+                    attributesText = variant.attributes.map(attr =>
+                        `${attr.attribute_name}: ${attr.attribute_value}`
+                    ).join(', ');
+                }
+
+                html += `
+                    <tr data-arrival-id="${variant.arrival_id || ''}">
+                        <td><code>${variant.imei_serial}</code></td>
+                        <td>
+                            <div class="d-flex align-items-center gap-3">
+                                <div>
+                                    ${variant.barcode ? `<code class="text-primary">${variant.barcode}</code>` : '-'}
+                                    <div class="mt-1">
+                                        <svg id="variant-barcode-${variant.variant_id || variant.imei_serial}"></svg>
+                                    </div>
+                                </div>
+                                ${variant.barcode ? `
+                                <button class="btn btn-sm btn-outline-secondary" onclick="printVariantBarcode('${variant.barcode}', '${product.name.replace(/'/g, "&#39;")}')">
+                                    <i class="bi bi-printer"></i>
+                                </button>` : ''}
+                            </div>
+                        </td>
+                        <td>${variant.condition || product.condition || '-'}</td>
+                        <td><small>${attributesText || '-'}</small></td>
+                        <td>
+                            ${variant.arrival_id ? `
+                                <span class="arrival-color-dot me-1" style="background:${variant.arrival_color || '#ccc'}"></span>
+                                <small>${variant.arrival_reference || ''}</small>
+                            ` : '<span class="text-muted">-</span>'}
+                        </td>
+                        <td>
+                            <span class="badge ${variant.is_sold ? 'bg-danger' : 'bg-success'}">
+                                ${variant.is_sold ? 'Vendu' : 'Disponible'}
+                            </span>
+                            ${variant.is_sold && variant.imei_serial ? `
+                                <button class="btn btn-sm btn-outline-primary ms-2"
+                                        onclick="openVariantInvoice(${product.product_id}, '${String(variant.imei_serial).replace(/'/g, "\\'")}')">
+                                    <i class="bi bi-file-text"></i>
+                                    Facture
+                                </button>
+                            ` : ''}
+                        </td>
+                    </tr>
+                `;
+            });
+            
+            html += '</tbody></table></div>';
+        }
+        
+        document.getElementById('productDetailsContent').innerHTML = html;
+        const modalEl = document.getElementById('productDetailsModal');
+        if (modalEl) {
+            if (!modalEl.__cleanupBound) {
+                modalEl.__cleanupBound = true;
+                modalEl.addEventListener('hidden.bs.modal', () => {
+                    try {
+                        if (document.querySelectorAll('.modal.show').length === 0) {
+                            document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+                            document.body.classList.remove('modal-open');
+                            document.body.style.removeProperty('padding-right');
+                        }
+                    } catch(e) {}
+                });
+            }
+            try {
+                if (document.querySelectorAll('.modal.show').length === 0) {
+                    document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+                    document.body.classList.remove('modal-open');
+                    document.body.style.removeProperty('padding-right');
+                }
+            } catch(e) {}
+            const inst = bootstrap.Modal.getOrCreateInstance(modalEl);
+            if (!modalEl.classList.contains('show')) inst.show();
+        }
+
+        // Générer les rendus de codes-barres pour chaque variante affichée
+        setTimeout(() => {
+            try {
+                (product.variants || []).forEach(v => {
+                    if (!v.barcode) return;
+                    const elId = `#variant-barcode-${v.variant_id || v.imei_serial}`;
+                    const svgEl = document.querySelector(elId);
+                    if (!svgEl) return;
+                    JsBarcode(elId, v.barcode, {
+                        format: "CODE128",
+                        width: 2,
+                        height: 40,
+                        displayValue: true,
+                        fontSize: 10,
+                        margin: 2
+                    });
+                });
+            } catch (e) {
+                console.warn('Erreur rendu codes-barres variantes:', e);
+            }
+        }, 50);
+        
+    } catch (error) {
+        console.error('Erreur lors du chargement des détails:', error);
+        showAlert('Erreur lors du chargement des détails du produit', 'danger');
+    }
+}
+
+async function openProductWithVariant(productId, variantId) {
     try {
         const response = await apiRequest(`/api/products/id/${productId}`);
         const product = response.data;
@@ -1471,23 +2429,35 @@ async function viewProduct(productId) {
                                 <th>Code-barres</th>
                                 <th>État</th>
                                 <th>Attributs</th>
+                                <th>Arrivage</th>
                                 <th>Statut</th>
                             </tr>
                         </thead>
                         <tbody>
             `;
-            
+
             product.variants.forEach(variant => {
                 let attributesText = '';
                 if (variant.attributes && variant.attributes.length > 0) {
-                    attributesText = variant.attributes.map(attr => 
+                    attributesText = variant.attributes.map(attr =>
                         `${attr.attribute_name}: ${attr.attribute_value}`
                     ).join(', ');
                 }
-                
+
+                // Mettre en évidence la variante trouvée
+                const targetKey = variantId != null ? String(variantId) : '';
+                const rowKey = String(variant.variant_id ?? variant.id ?? variant.imei_serial ?? '');
+                const isHighlighted = !!targetKey && (
+                    rowKey === targetKey ||
+                    String(variant.imei_serial ?? '') === targetKey ||
+                    String(variant.barcode ?? '') === targetKey
+                );
+                const rowClass = isHighlighted ? 'table-warning' : '';
+                const highlightIcon = isHighlighted ? '<i class="bi bi-arrow-right-circle-fill text-primary me-2"></i>' : '';
+
                 html += `
-                    <tr>
-                        <td><code>${variant.imei_serial}</code></td>
+                    <tr class="${rowClass}" id="variant-row-${rowKey}" data-variant-key="${rowKey}">
+                        <td>${highlightIcon}<code>${variant.imei_serial}</code></td>
                         <td>
                             <div class="d-flex align-items-center gap-3">
                                 <div>
@@ -1504,6 +2474,12 @@ async function viewProduct(productId) {
                         </td>
                         <td>${variant.condition || product.condition || '-'}</td>
                         <td><small>${attributesText || '-'}</small></td>
+                        <td>
+                            ${variant.arrival_id ? `
+                                <span class="arrival-color-dot me-1" style="background:${variant.arrival_color || '#ccc'}"></span>
+                                <small>${variant.arrival_reference || ''}</small>
+                            ` : '<span class="text-muted">-</span>'}
+                        </td>
                         <td>
                             <span class="badge ${variant.is_sold ? 'bg-danger' : 'bg-success'}">
                                 ${variant.is_sold ? 'Vendu' : 'Disponible'}
@@ -1524,9 +2500,32 @@ async function viewProduct(productId) {
         }
         
         document.getElementById('productDetailsContent').innerHTML = html;
-        
-        const modal = new bootstrap.Modal(document.getElementById('productDetailsModal'));
-        modal.show();
+
+        const modalEl = document.getElementById('productDetailsModal');
+        if (modalEl) {
+            if (!modalEl.__cleanupBound) {
+                modalEl.__cleanupBound = true;
+                modalEl.addEventListener('hidden.bs.modal', () => {
+                    try {
+                        if (document.querySelectorAll('.modal.show').length === 0) {
+                            document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+                            document.body.classList.remove('modal-open');
+                            document.body.style.removeProperty('padding-right');
+                        }
+                    } catch(e) {}
+                });
+            }
+            // Si une ancienne ouverture a laissé un backdrop orphelin, nettoyer avant de montrer
+            try {
+                if (document.querySelectorAll('.modal.show').length === 0) {
+                    document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+                    document.body.classList.remove('modal-open');
+                    document.body.style.removeProperty('padding-right');
+                }
+            } catch(e) {}
+            const inst = bootstrap.Modal.getOrCreateInstance(modalEl);
+            if (!modalEl.classList.contains('show')) inst.show();
+        }
 
         // Générer les rendus de codes-barres pour chaque variante affichée
         setTimeout(() => {
@@ -1547,6 +2546,15 @@ async function viewProduct(productId) {
                 });
             } catch (e) {
                 console.warn('Erreur rendu codes-barres variantes:', e);
+            }
+            
+            // Scroller vers la variante mise en évidence
+            if (variantId) {
+                const targetKey = String(variantId);
+                const highlightedRow = document.getElementById(`variant-row-${targetKey}`) || document.querySelector(`tr[data-variant-key="${CSS.escape(targetKey)}"]`);
+                if (highlightedRow) {
+                    highlightedRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
             }
         }, 50);
         
@@ -2001,4 +3009,17 @@ async function deleteProductImage() {
         console.error('Erreur lors de la suppression de l\'image:', error);
         showAlert('Erreur lors de la suppression de l\'image', 'danger');
     }
+}
+
+// ===================== Filtre variantes par arrivage =====================
+
+function filterVariantsByArrival(arrivalId) {
+    const rows = document.querySelectorAll('#variantsTbody tr[data-arrival-id]');
+    rows.forEach(row => {
+        if (!arrivalId || row.getAttribute('data-arrival-id') === String(arrivalId)) {
+            row.style.display = '';
+        } else {
+            row.style.display = 'none';
+        }
+    });
 }

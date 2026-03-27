@@ -1,0 +1,310 @@
+{% extends "base.html" %}
+
+{% block title %}WhatsApp - {{ super() }}{% endblock %}
+
+{% block extra_head %}
+<style>
+    .wa-card {
+        max-width: 520px;
+        margin: 2rem auto;
+    }
+    .wa-status-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 14px;
+        border-radius: 50px;
+        font-weight: 600;
+        font-size: 0.9rem;
+    }
+    .wa-status-badge.connected {
+        background: #d1fae5;
+        color: #065f46;
+    }
+    .wa-status-badge.disconnected {
+        background: #fee2e2;
+        color: #991b1b;
+    }
+    .wa-status-badge.waiting {
+        background: #fef3c7;
+        color: #92400e;
+    }
+    .qr-container {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 280px;
+        background: #f9fafb;
+        border-radius: 12px;
+        border: 2px dashed #e5e7eb;
+    }
+    .qr-container img {
+        max-width: 260px;
+        border-radius: 8px;
+    }
+    .wa-info {
+        font-size: 0.85rem;
+        color: #6b7280;
+    }
+    .spin {
+        animation: spin 1s linear infinite;
+    }
+    @keyframes spin {
+        100% { transform: rotate(360deg); }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container py-4">
+    <div class="wa-card">
+        <div class="card shadow-sm border-0">
+            <div class="card-header bg-white border-0 pt-4 pb-0 text-center">
+                <h4 class="mb-1"><i class="bi bi-whatsapp text-success"></i> WhatsApp</h4>
+                <p class="wa-info mb-3">Connexion WhatsApp pour l'envoi de factures et notifications</p>
+            </div>
+            <div class="card-body text-center px-4 pb-4">
+                <!-- Status -->
+                <div id="wa-status-area" class="mb-3">
+                    <span id="wa-badge" class="wa-status-badge waiting">
+                        <i class="bi bi-arrow-repeat spin"></i> Chargement...
+                    </span>
+                </div>
+
+                <!-- Connected info -->
+                <div id="wa-connected" class="d-none">
+                    <div class="alert alert-success border-0 py-2 mb-3">
+                        <i class="bi bi-check-circle-fill me-1"></i>
+                        <span id="wa-phone-display">Session active</span>
+                    </div>
+                    <button class="btn btn-outline-danger btn-sm" id="btn-logout">
+                        <i class="bi bi-box-arrow-right me-1"></i>Se deconnecter
+                    </button>
+                </div>
+
+                <!-- QR Code area -->
+                <div id="wa-qr-area" class="d-none">
+                    <p class="wa-info mb-2">Scannez le QR code avec WhatsApp sur votre telephone</p>
+                    <div class="qr-container mb-3" id="qr-box">
+                        <div class="text-muted">
+                            <i class="bi bi-arrow-repeat spin"></i> Generation du QR code...
+                        </div>
+                    </div>
+                    <div class="d-flex justify-content-center align-items-center gap-3 mb-2">
+                        <button class="btn btn-success btn-sm" id="btn-new-qr">
+                            <i class="bi bi-qr-code me-1"></i>Nouveau QR Code
+                        </button>
+                        <span class="wa-info" id="qr-countdown"></span>
+                    </div>
+                    <p class="wa-info"><i class="bi bi-info-circle me-1"></i>Le QR expire apres ~40s, cliquez sur "Nouveau QR Code" si besoin</p>
+                </div>
+
+                <!-- Error -->
+                <div id="wa-error" class="d-none">
+                    <div class="alert alert-danger border-0 py-2">
+                        <i class="bi bi-exclamation-triangle-fill me-1"></i>
+                        <span id="wa-error-text">Service indisponible</span>
+                    </div>
+                    <button class="btn btn-outline-primary btn-sm" id="btn-retry">
+                        <i class="bi bi-arrow-clockwise me-1"></i>Reessayer
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+(function() {
+    const fetchOpts = { credentials: 'include' };
+
+    const badge = document.getElementById('wa-badge');
+    const connectedDiv = document.getElementById('wa-connected');
+    const qrArea = document.getElementById('wa-qr-area');
+    const qrBox = document.getElementById('qr-box');
+    const errorDiv = document.getElementById('wa-error');
+    const errorText = document.getElementById('wa-error-text');
+    const phoneDisplay = document.getElementById('wa-phone-display');
+    const btnLogout = document.getElementById('btn-logout');
+    const btnRetry = document.getElementById('btn-retry');
+    const btnNewQr = document.getElementById('btn-new-qr');
+    const qrCountdown = document.getElementById('qr-countdown');
+
+    let statusTimer = null;
+    let countdownTimer = null;
+    let qrSeconds = 0;
+    let hasQrDisplayed = false; // Track if we already loaded a QR
+
+    function hideAll() {
+        connectedDiv.classList.add('d-none');
+        qrArea.classList.add('d-none');
+        errorDiv.classList.add('d-none');
+    }
+
+    function setStatusPoll(ms) {
+        if (statusTimer) clearInterval(statusTimer);
+        statusTimer = setInterval(checkStatus, ms);
+    }
+
+    function startCountdown() {
+        qrSeconds = 40;
+        if (countdownTimer) clearInterval(countdownTimer);
+        qrCountdown.textContent = qrSeconds + 's';
+        qrCountdown.style.color = '#6b7280';
+        countdownTimer = setInterval(function() {
+            qrSeconds--;
+            if (qrSeconds <= 0) {
+                qrCountdown.textContent = 'Expire!';
+                qrCountdown.style.color = '#dc2626';
+                clearInterval(countdownTimer);
+                countdownTimer = null;
+                // Auto-request new QR when expired
+                loadQr();
+            } else {
+                qrCountdown.style.color = qrSeconds <= 10 ? '#f59e0b' : '#6b7280';
+                qrCountdown.textContent = qrSeconds + 's';
+            }
+        }, 1000);
+    }
+
+    function stopCountdown() {
+        if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+        qrCountdown.textContent = '';
+    }
+
+    function showConnected(info) {
+        hideAll();
+        badge.className = 'wa-status-badge connected';
+        badge.innerHTML = '<i class="bi bi-check-circle-fill"></i> Connecte';
+        connectedDiv.classList.remove('d-none');
+        phoneDisplay.textContent = info || 'Session WhatsApp active';
+        stopCountdown();
+        hasQrDisplayed = false;
+        setStatusPoll(10000); // Slow poll when connected
+    }
+
+    function showQrArea() {
+        hideAll();
+        badge.className = 'wa-status-badge disconnected';
+        badge.innerHTML = '<i class="bi bi-x-circle-fill"></i> Deconnecte';
+        qrArea.classList.remove('d-none');
+    }
+
+    function showConnecting() {
+        // Keep QR visible but update badge to show we're connecting
+        badge.className = 'wa-status-badge waiting';
+        badge.innerHTML = '<i class="bi bi-arrow-repeat spin"></i> Connexion en cours...';
+    }
+
+    function showError(msg) {
+        hideAll();
+        badge.className = 'wa-status-badge disconnected';
+        badge.innerHTML = '<i class="bi bi-exclamation-triangle-fill"></i> Erreur';
+        errorDiv.classList.remove('d-none');
+        errorText.textContent = msg || 'Service indisponible';
+        stopCountdown();
+        hasQrDisplayed = false;
+    }
+
+    // Load QR code ONCE by calling instance/connect
+    async function loadQr() {
+        qrBox.innerHTML = '<div class="text-muted"><i class="bi bi-arrow-repeat spin"></i> Generation du QR code...</div>';
+        btnNewQr.disabled = true;
+        btnNewQr.innerHTML = '<i class="bi bi-arrow-repeat spin me-1"></i>Generation...';
+        stopCountdown();
+        try {
+            const resp = await fetch('/api/whatsapp/qr', fetchOpts);
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const data = await resp.json();
+            if (data.status === 'connected') {
+                showConnected();
+                return;
+            }
+            if (data.qr_code) {
+                let src = data.qr_code;
+                if (!src.startsWith('data:')) src = 'data:image/png;base64,' + src;
+                qrBox.innerHTML = '<img src="' + src + '" alt="QR Code WhatsApp">';
+                hasQrDisplayed = true;
+                startCountdown();
+            } else {
+                qrBox.innerHTML = '<div class="text-muted">En attente du QR code...</div>';
+            }
+        } catch(e) {
+            qrBox.innerHTML = '<div class="text-danger"><i class="bi bi-exclamation-triangle"></i> Erreur QR</div>';
+        }
+        btnNewQr.disabled = false;
+        btnNewQr.innerHTML = '<i class="bi bi-qr-code me-1"></i>Nouveau QR Code';
+    }
+
+    // STATUS-ONLY polling - never calls instance/connect
+    async function checkStatus() {
+        try {
+            const resp = await fetch('/api/whatsapp/status', fetchOpts);
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const data = await resp.json();
+            const state = data.state; // 'open', 'connecting', 'close'
+
+            if (state === 'open') {
+                showConnected('Instance: ' + (data.instance || ''));
+            } else if (state === 'connecting') {
+                // Baileys is negotiating (QR scanned or connection in progress)
+                // Keep showing QR area but update badge
+                if (!hasQrDisplayed) {
+                    showQrArea();
+                    loadQr();
+                } else {
+                    showConnecting();
+                }
+                setStatusPoll(2000); // Poll faster during connection
+            } else {
+                // 'close' or unknown - fully disconnected
+                if (!hasQrDisplayed) {
+                    showQrArea();
+                    loadQr(); // Load QR once
+                } else {
+                    // QR is already displayed, just make sure UI shows disconnected
+                    showQrArea();
+                }
+                setStatusPoll(3000);
+            }
+        } catch(e) {
+            showError('Impossible de joindre le service WhatsApp');
+            setStatusPoll(10000);
+        }
+    }
+
+    // New QR button - only manual trigger
+    btnNewQr.addEventListener('click', function() {
+        loadQr();
+    });
+
+    // Logout
+    btnLogout.addEventListener('click', async function() {
+        btnLogout.disabled = true;
+        btnLogout.innerHTML = '<i class="bi bi-arrow-repeat spin me-1"></i>Deconnexion...';
+        try {
+            await fetch('/api/whatsapp/logout', { method: 'POST', credentials: 'include' });
+        } catch(e) {
+            console.error('Logout error:', e);
+        }
+        btnLogout.disabled = false;
+        btnLogout.innerHTML = '<i class="bi bi-box-arrow-right me-1"></i>Se deconnecter';
+        hasQrDisplayed = false;
+        checkStatus();
+    });
+
+    // Retry
+    btnRetry.addEventListener('click', function() {
+        hasQrDisplayed = false;
+        badge.className = 'wa-status-badge waiting';
+        badge.innerHTML = '<i class="bi bi-arrow-repeat spin"></i> Chargement...';
+        hideAll();
+        checkStatus();
+    });
+
+    // Start: check status once, then poll
+    checkStatus();
+    statusTimer = setInterval(checkStatus, 3000);
+})();
+</script>
+{% endblock %}

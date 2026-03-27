@@ -1,584 +1,132 @@
-/* Styles personnalisés pour Nitek (thème bleu clair) */
+/* Nitec - Style minimaliste basé sur Bootstrap avec thème bleu */
 
 :root {
-    --primary-color: #005A81; /* Bleu demandé */
-    --primary-dark: #004561; /* Variante plus foncée */
-    --secondary-color: #00354A; /* Très foncé pour contrastes */
-    --success-color: #16a34a;
-    --info-color: #38bdf8;
-    --warning-color: #f59e0b;
-    --danger-color: #ef4444;
-    --light-color: #f0f7ff; /* fond très léger */
-    --dark-color: #0b1324;
-    --text-on-yellow: #ffffff;
-    --accent-yellow: #38bdf8;
+    /* Couleurs Nitec (bleu du logo) */
+    --nitek-primary: #005f8f;
+    --nitek-primary-dark: #004d7a;
+    --nitek-primary-light: #e8f4f8;
 }
 
+/* Police Inter pour cohérence */
 body {
-    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-    background-color: var(--light-color);
-    color: #212529;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
 }
 
-/* Headings and titles */
-h1, h2, h3, h4, h5, h6 {
-    color: #000000;
-    font-family: 'Anybody', sans-serif;
-    font-weight: 700;
-}
-
-h1 i, h2 i, h3 i, h4 i, h5 i, h6 i,
-.card-header i {
-    color: var(--primary-color);
-}
-
-.navbar-brand {
-    font-family: 'Anybody', sans-serif !important;
-}
-
-.card-header {
-    font-family: 'Anybody', sans-serif;
-}
-
-.card-title {
-    font-family: 'Anybody', sans-serif;
-    font-weight: 600;
-}
-
-/* Navigation */
-.navbar {
-    box-shadow: 0 2px 8px rgba(14, 165, 233, 0.3);
-    font-family: 'Anybody', sans-serif;
-    padding-top: 0.9rem;
-    padding-bottom: 0.9rem;
-}
-
-.navbar-brand {
-    font-size: 1.5rem;
-    font-weight: 700;
-    color: #ffffff !important;
-}
-
-.navbar-brand:hover {
-    color: var(--primary-color) !important;
-    opacity: 0.85;
-}
-
-.navbar-brand i {
-    color: #ffffff !important;
-}
-
-.navbar-nav .nav-link {
-    font-weight: 500;
-    transition: all 0.2s ease;
-    color: rgba(255, 255, 255, 0.95) !important;
-    font-family: 'Anybody', sans-serif;
-}
-
-.navbar-nav .nav-link:hover {
-    color: #ffffff !important;
-    opacity: 0.85;
-}
-
-.navbar-nav .dropdown-menu {
-    background-color: var(--primary-color);
-    border: 1px solid var(--primary-dark);
-    font-family: 'Anybody', sans-serif;
-}
-
-.navbar-nav .dropdown-item {
-    color: #ffffff;
-    transition: all 0.2s ease;
-    font-family: 'Anybody', sans-serif;
-}
-
-.navbar-nav .dropdown-item:hover {
-    background-color: var(--primary-dark);
-    color: #ffffff;
-}
-
-.navbar-toggler {
-    border-color: var(--primary-color);
-}
-
-.navbar-toggler-icon {
-    filter: brightness(0) saturate(100%) invert(81%) sepia(77%) saturate(600%) hue-rotate(359deg) brightness(103%) contrast(98%);
-}
-
-/* Cards */
-.card {
-    border: 1px solid rgba(14, 165, 233, 0.2);
-    border-radius: 15px;
-    box-shadow: 0 0.15rem 1.75rem 0 rgba(0, 0, 0, 0.08);
-    transition: all 0.3s ease;
-}
-
-.card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 0.25rem 2rem 0 rgba(14, 165, 233, 0.25);
-    border-color: var(--primary-color);
-}
-
-.card-header {
-    background-color: rgba(14, 165, 233, 0.07);
-    border-bottom: 2px solid var(--primary-color);
-    font-weight: 600;
-    color: #000000;
-}
-
-.card-header .text-primary {
-    color: #000000 !important;
-}
-
-/* Boutons */
-.btn {
-    border-radius: 25px;
-    font-weight: 500;
-    transition: all 0.2s ease;
-}
-
-.btn:hover {
-    transform: translateY(-1px);
-}
-
+/* Boutons primaires en bleu Nitec */
 .btn-primary {
-    background: var(--primary-color);
-    border: none;
-    color: var(--text-on-yellow);
-    font-weight: 600;
+    background-color: var(--nitek-primary);
+    border-color: var(--nitek-primary);
 }
 
-.btn-primary:hover {
-    background: var(--primary-dark);
-    color: var(--text-on-yellow);
+.btn-primary:hover,
+.btn-primary:focus {
+    background-color: var(--nitek-primary-dark);
+    border-color: var(--nitek-primary-dark);
 }
 
 .btn-outline-primary {
-    border-color: var(--primary-color);
-    color: #ffffff;
-    background: var(--primary-color);
+    color: var(--nitek-primary);
+    border-color: var(--nitek-primary);
 }
 
 .btn-outline-primary:hover {
-    background: var(--primary-dark);
-    border-color: var(--primary-dark);
-    color: #ffffff;
+    background-color: var(--nitek-primary);
+    border-color: var(--nitek-primary);
 }
 
-.btn-dark {
-    background: var(--secondary-color);
-    border: none;
-    color: var(--primary-color);
-}
-
-.btn-dark:hover {
-    background: #1a1a1a;
-    color: var(--primary-color);
-}
-
-/* Formulaires */
-.form-control {
-    border-radius: 10px;
-    border: 2px solid #e3e6f0;
-    transition: all 0.2s ease;
-}
-
-.form-control:focus {
-    border-color: var(--primary-color);
-    box-shadow: 0 0 0 0.2rem rgba(14, 165, 233, 0.25);
-}
-
-.form-select {
-    border-radius: 10px;
-    border: 2px solid #e3e6f0;
-    transition: all 0.2s ease;
-}
-
-.form-select:focus {
-    border-color: var(--primary-color);
-    box-shadow: 0 0 0 0.2rem rgba(251, 207, 0, 0.25);
-}
-
-/* Search inputs in navbar */
-.navbar .input-group-text {
-    background-color: rgba(255, 255, 255, 0.2);
-    border-color: rgba(255, 255, 255, 0.35);
-    color: #ffffff;
-    font-family: 'Anybody', sans-serif;
-}
-
-.navbar .form-control {
-    background-color: rgba(255, 255, 255, 0.95);
-    border-color: rgba(255, 255, 255, 0.4);
-    font-family: 'Anybody', sans-serif;
-}
-
-.navbar .form-control:focus {
-    background-color: #fff;
-    border-color: var(--primary-color);
-    box-shadow: 0 0 0 0.2rem rgba(14, 165, 233, 0.3);
-}
-
-.navbar .btn-light {
-    background-color: #ffffff;
-    border-color: #ffffff;
-    color: var(--secondary-color);
-    font-family: 'Anybody', sans-serif;
-}
-
-.navbar .btn-light:hover {
-    background-color: #e6f6ff;
-    border-color: #e6f6ff;
-    color: var(--secondary-color);
-}
-
-/* Tables */
-.table {
-    border-radius: 10px;
-    overflow: hidden;
-}
-
-.table thead th {
-    background-color: var(--secondary-color);
-    color: #ffffff;
-    border: none;
-    font-weight: 600;
-    vertical-align: middle;
-    border-bottom: 2px solid var(--primary-color);
-}
-
-/* Sort controls in table header */
-.sort-header { display:flex; align-items:center; gap:8px; }
-.sort-btn-group { display:inline-flex; gap:4px; }
-.sort-btn {
-    background: transparent;
-    border: none;
-    color: rgba(255, 255, 255, 0.5);
-    padding: 2px 6px;
-    border-radius: 6px;
-    line-height: 1;
-}
-.sort-btn:hover { color: var(--primary-color); background: rgba(251, 207, 0, 0.15); }
-.sort-btn.active { color: var(--primary-color); background: rgba(251, 207, 0, 0.25); }
-
-/* Compact layout for filters section (products page) */
-.filters-compact .row { margin-bottom: 0.5rem !important; }
-.filters-compact .mb-3 { margin-bottom: 0.5rem !important; }
-.filters-compact .form-label { margin-bottom: 0.25rem !important; }
-.filters-compact .form-text { margin-top: 0.2rem !important; }
-@media (min-width: 768px) {
-  .filters-compact .form-control,
-  .filters-compact .form-select { padding-top: .35rem; padding-bottom: .35rem; }
-}
-
-.table tbody tr {
-    transition: none;
-}
-
-.table tbody tr:hover { background-color: rgba(14, 165, 233, 0.08); }
-
-/* Badges */
-.badge {
-    border-radius: 10px;
-    font-weight: 500;
-}
-
-.badge.bg-warning {
-    background-color: var(--warning-color) !important;
-    color: #000000 !important;
-}
-
-/* Links and accents */
+/* Liens en bleu Nitec */
 a {
-    color: #000000;
-    text-decoration: none;
+    color: var(--nitek-primary);
 }
 
 a:hover {
-    color: var(--primary-dark);
+    color: var(--nitek-primary-dark);
+}
+
+/* Nav links actifs */
+.nav-link.active,
+.navbar-nav .nav-link.active {
+    color: var(--nitek-primary) !important;
+}
+
+/* Focus states */
+.form-control:focus,
+.form-select:focus {
+    border-color: var(--nitek-primary);
+    box-shadow: 0 0 0 0.25rem rgba(0, 95, 143, 0.25);
+}
+
+/* Badges et backgrounds */
+.bg-primary {
+    background-color: var(--nitek-primary) !important;
 }
 
 .text-primary {
-    color: #000000 !important;
+    color: var(--nitek-primary) !important;
 }
 
-.bg-primary {
-    background-color: var(--primary-color) !important;
-    color: #ffffff !important;
-}
-
+/* Bordures */
 .border-primary {
-    border-color: var(--primary-color) !important;
+    border-color: var(--nitek-primary) !important;
 }
 
-/* Special case for links that should be yellow */
-.navbar a,
-.btn-link {
-    color: inherit;
+/* Tables - style Bootstrap standard */
+.table thead th {
+    font-weight: 600;
+    border-bottom-width: 2px;
 }
 
-.navbar a:hover {
-    color: var(--primary-color);
-}
-
-/* Modals */
-.modal-content {
-    border-radius: 15px;
-    border: none;
-}
-
-.modal-header {
-    border-bottom: 1px solid rgba(0, 0, 0, 0.125);
-    border-radius: 15px 15px 0 0;
-}
-
-.modal-footer {
-    border-top: 1px solid rgba(0, 0, 0, 0.125);
-    border-radius: 0 0 15px 15px;
-}
-
-/* Alertes */
-.alert {
-    border-radius: 10px;
-    border: 1px solid rgba(0, 0, 0, 0.1);
-}
-
-.alert-warning {
-    background-color: rgba(251, 207, 0, 0.15);
-    border-color: var(--primary-color);
-    color: #000000;
-}
-
-.alert-info {
-    background-color: rgba(14, 165, 233, 0.15);
-    border-color: var(--info-color);
-    color: #000000;
-}
-
-.alert i {
-    color: inherit;
-}
-
-/* Spinners */
-.spinner-border-sm {
-    width: 1rem;
-    height: 1rem;
-}
-
-/* Disable all Bootstrap spinners site-wide */
-.spinner-border,
-.spinner-grow {
-    display: none !important;
-}
-
-/* Statistiques du dashboard */
-.stats-card {
-    background: #ffffff;
-    color: #000000;
-    border-radius: 15px;
-    padding: 1.5rem;
-    margin-bottom: 1rem;
-    border: 2px solid rgba(14, 165, 233, 0.35);
-    box-shadow: 0 2px 8px rgba(14, 165, 233, 0.2);
-}
-
-.stats-card .stats-number {
-    font-size: 2rem;
-    font-weight: 700;
-    color: #000000;
-}
-
-.stats-card .stats-label {
-    font-size: 0.9rem;
-    opacity: 0.7;
-    color: #000000;
-}
-
-.stats-card i {
-    color: var(--primary-color);
-}
-
-/* Sidebar pour mobile */
-@media (max-width: 768px) {
-    .navbar-nav {
-        background-color: rgba(255, 255, 255, 0.95);
-        border-radius: 10px;
-        margin-top: 1rem;
-        padding: 1rem;
-    }
-    
-    .navbar-nav .nav-link {
-        color: var(--dark-color) !important;
-        padding: 0.75rem 1rem;
-        border-radius: 8px;
-        margin-bottom: 0.25rem;
-    }
-    
-    .navbar-nav .nav-link:hover {
-        background-color: var(--primary-color);
-        color: white !important;
-    }
-}
-
-/* Animations */
-@keyframes fadeIn {
-    from {
-        opacity: 0;
-        transform: translateY(20px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-.fade-in {
-    animation: none;
-}
-
-
-/* Scrollbar personnalisée */
-::-webkit-scrollbar {
-    width: 8px;
-}
-
-::-webkit-scrollbar-track {
-    background: #f1f1f1;
-    border-radius: 10px;
-}
-
-::-webkit-scrollbar-thumb {
-    background: var(--primary-dark);
-    border-radius: 10px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-    background: var(--primary-dark);
-}
-
-/* Loading states (disabled visual overlay) */
-.loading {
-    position: static;
-    pointer-events: auto;
-}
-
-.loading::after {
-    content: none !important;
-    display: none !important;
-}
-
-/* Responsive tables */
-.table-responsive {
-    border-radius: 10px;
-}
-
-/* Custom checkbox and radio */
-.form-check-input:checked {
-    background-color: var(--primary-color);
-    border-color: var(--primary-color);
+/* Cards - style Bootstrap standard avec légère ombre */
+.card {
+    border: 1px solid rgba(0, 0, 0, 0.125);
+    border-radius: 0.375rem;
 }
 
 /* Pagination */
-.pagination .page-link {
-    border-radius: 8px;
-    margin: 0 2px;
-    border: 1px solid #dee2e6;
-    color: var(--secondary-color);
+.page-link {
+    color: var(--nitek-primary);
 }
 
-.pagination .page-item.active .page-link {
-    background-color: var(--primary-color);
-    border-color: var(--primary-color);
-    color: var(--text-on-yellow);
+.page-item.active .page-link {
+    background-color: var(--nitek-primary);
+    border-color: var(--nitek-primary);
 }
 
-.pagination .page-link:hover {
-    background-color: rgba(14, 165, 233, 0.15);
-    border-color: var(--primary-color);
-    color: var(--secondary-color);
+/* Dropdown */
+.dropdown-item.active,
+.dropdown-item:active {
+    background-color: var(--nitek-primary);
 }
 
-/* Search input */
-.search-input {
-    position: relative;
+/* Progress bars */
+.progress-bar {
+    background-color: var(--nitek-primary);
 }
 
-.search-input .form-control {
-    padding-left: 2.5rem;
+/* List group */
+.list-group-item.active {
+    background-color: var(--nitek-primary);
+    border-color: var(--nitek-primary);
 }
 
-.search-input .search-icon {
-    position: absolute;
-    left: 0.75rem;
-    top: 50%;
-    transform: translateY(-50%);
-    color: #6c757d;
-    z-index: 5;
+/* Arrival color indicator */
+.arrival-color-dot {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    vertical-align: middle;
+    border: 1px solid rgba(0,0,0,0.1);
 }
 
-/* Status badges */
-.status-en-attente {
-    background-color: var(--warning-color);
+/* Arrival receive item sections */
+.arrival-receive-item {
+    border-left: 4px solid var(--nitek-primary);
+    padding: 0.75rem;
+    background: #fff;
+    transition: border-color 0.2s;
 }
 
-.status-payee {
-    background-color: var(--success-color);
-}
-
-.status-partiellement-payee {
-    background-color: var(--info-color);
-}
-
-.status-en-retard {
-    background-color: var(--danger-color);
-}
-
-.status-annulee {
-    background-color: #6c757d;
-}
-
-/* Print styles */
-@media print {
-    .navbar,
-    .btn,
-    .pagination {
-        display: none !important;
-    }
-    
-    .card {
-        box-shadow: none;
-        border: 1px solid #dee2e6;
-    }
-}
-
-/* Alerts visibility improvements (popups) */
-#alerts-container .alert {
-    opacity: 1 !important;
-    backdrop-filter: none !important;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.25);
-    border-width: 0;
-}
-#alerts-container .alert.alert-success {
-    background-color: var(--success-color) !important;
-    color: #ffffff !important;
-}
-#alerts-container .alert.alert-danger {
-    background-color: var(--danger-color) !important;
-    color: #ffffff !important;
-}
-#alerts-container .alert.alert-warning {
-    background-color: var(--warning-color) !important;
-    color: #000000 !important;
-}
-#alerts-container .alert.alert-info {
-    background-color: var(--info-color) !important;
-    color: #ffffff !important;
-}
-
-#alerts-container .alert .btn-close {
-    filter: invert(1) grayscale(100%);
-    opacity: 0.9;
-}
-#alerts-container .alert .btn-close:hover {
-    opacity: 1;
+.arrival-receive-item:hover {
+    background: #f8f9fa;
 }

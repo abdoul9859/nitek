@@ -577,31 +577,19 @@ async def upload_favicon(
 
     public_url = f"/static/uploads/favicons/{out_name}"
 
-    # Persist as the current user's app setting (general.faviconUrl)
+    # Save as standalone FAVICON_URL key (reliable, not nested)
     try:
-        # Load existing appSettings
         setting = db.query(UserSettings).filter(
-            and_(UserSettings.user_id == current_user.user_id, UserSettings.setting_key == 'appSettings')
+            UserSettings.setting_key == 'FAVICON_URL'
         ).first()
-        payload = {}
-        if setting and setting.setting_value:
-            try:
-                payload = json.loads(setting.setting_value) or {}
-            except Exception:
-                payload = {}
-        general = payload.get('general') or {}
-        general['faviconUrl'] = public_url
-        payload['general'] = general
-        serialized = json.dumps(payload, ensure_ascii=False)
         if setting:
-            setting.setting_value = serialized
+            setting.setting_value = json.dumps(public_url)
             setting.updated_at = datetime.now()
         else:
-            setting = UserSettings(user_id=current_user.user_id, setting_key='appSettings', setting_value=serialized)
+            setting = UserSettings(user_id=current_user.user_id, setting_key='FAVICON_URL', setting_value=json.dumps(public_url))
             db.add(setting)
         db.commit()
     except Exception:
-        # Non bloquant: on retourne quand même l'URL
         db.rollback()
 
     return {"url": public_url}
@@ -611,19 +599,14 @@ async def reset_favicon(
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user)
 ):
-    """Reset the favicon setting for the current user."""
-    # Clear from appSettings.general.faviconUrl
-    setting = db.query(UserSettings).filter(
-        and_(UserSettings.user_id == current_user.user_id, UserSettings.setting_key == 'appSettings')
-    ).first()
-    if setting and setting.setting_value:
-        try:
-            payload = json.loads(setting.setting_value) or {}
-            if isinstance(payload.get('general'), dict) and 'faviconUrl' in payload['general']:
-                payload['general'].pop('faviconUrl', None)
-                setting.setting_value = json.dumps(payload, ensure_ascii=False)
-                setting.updated_at = datetime.now()
-                db.commit()
-        except Exception:
-            db.rollback()
+    """Reset the favicon setting."""
+    try:
+        setting = db.query(UserSettings).filter(
+            UserSettings.setting_key == 'FAVICON_URL'
+        ).first()
+        if setting:
+            db.delete(setting)
+            db.commit()
+    except Exception:
+        db.rollback()
     return {"message": "Favicon réinitialisé"}

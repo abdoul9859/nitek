@@ -47,7 +47,7 @@ class DebtNotifier:
     def _tick(self):
         db: Session = SessionLocal()
         try:
-            today = date.today()
+            today = datetime.now().astimezone().date()
             # Collect clients with overdue invoices
             inv_rows = (
                 db.query(Invoice, Client)
@@ -110,12 +110,14 @@ class DebtNotifier:
             last = datetime.fromisoformat(rec.cache_value)
         except Exception:
             return True
-        return (datetime.now() - last) >= timedelta(days=self._period_days)
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=datetime.now().astimezone().tzinfo)
+        return (datetime.now().astimezone() - last) >= timedelta(days=self._period_days)
 
     def _mark_sent(self, db: Session, client_id: int):
         key = f"DEBT_REMINDER_LAST_SENT_{client_id}"
         rec = db.query(AppCache).filter(AppCache.cache_key == key).first()
-        now_s = datetime.now().isoformat()
+        now_s = datetime.now().astimezone().isoformat()
         if not rec:
             rec = AppCache(cache_key=key, cache_value=now_s)
             db.add(rec)
@@ -250,43 +252,37 @@ class DebtNotifier:
 
 
     def _send_whatsapp_n8n(self, to_phone: str, body: str, client_id: int = None) -> bool:
-        """Send WhatsApp message via n8n webhook. Returns True if successful."""
-        webhook_url = os.getenv("N8N_WEBHOOK_URL")
-        if not webhook_url:
-            print("[DebtNotifier] N8N_WEBHOOK_URL not configured")
-            return False
-        
+        """Send WhatsApp message via Evolution API. Returns True if successful."""
+        evolution_url = os.getenv("EVOLUTION_API_URL", "http://evolution_api:8080")
+        evolution_key = os.getenv("EVOLUTION_API_KEY", "")
+        instance = os.getenv("EVOLUTION_INSTANCE", "nitek")
+
         to_norm = self._normalize_phone(to_phone)
         if not to_norm:
             print(f"[DebtNotifier] Cannot normalize phone: {to_phone}")
             return False
-        
+
         payload = {
-            'phone': to_norm,
-            'message': body,
-            'client_id': client_id,
-            'app': os.getenv('APP_NAME', 'app'),
-            'timestamp': datetime.now().isoformat()
+            'number': to_norm,
+            'text': body,
         }
-        
+
         try:
             data_bytes = json.dumps(payload).encode('utf-8')
-            req = _urlrequest.Request(webhook_url, data=data_bytes, method='POST')
+            url = f"{evolution_url}/message/sendText/{instance}"
+            req = _urlrequest.Request(url, data=data_bytes, method='POST')
             req.add_header('Content-Type', 'application/json')
-            
-            webhook_token = os.getenv("N8N_WEBHOOK_TOKEN")
-            if webhook_token:
-                req.add_header('Authorization', f'Bearer {webhook_token}')
-            
-            with _urlrequest.urlopen(req, timeout=15) as resp:
+            req.add_header('apikey', evolution_key)
+
+            with _urlrequest.urlopen(req, timeout=30) as resp:
                 ok = 200 <= resp.status < 300
                 if ok:
-                    print(f"[DebtNotifier] WhatsApp sent via n8n to {to_norm}")
+                    print(f"[DebtNotifier] WhatsApp sent via Evolution API to {to_norm} (client_id={client_id})")
                 else:
-                    print(f"[DebtNotifier] n8n webhook non-2xx status: {resp.status}")
+                    print(f"[DebtNotifier] Evolution API non-2xx status: {resp.status}")
                 return ok
         except Exception as e:
-            print(f"[DebtNotifier] n8n webhook error: {e}")
+            print(f"[DebtNotifier] Evolution API error: {e}")
             return False
 
     def _normalize_phone(self, raw: str) -> Optional[str]:

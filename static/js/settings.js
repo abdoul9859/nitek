@@ -115,6 +115,37 @@ async function loadSettings() {
         
         if (settings.invoice) {
             Object.keys(settings.invoice).forEach(key => {
+                // Gérer les garanties
+                if (key === 'warranties' && typeof settings.invoice[key] === 'object') {
+                    const warranties = settings.invoice[key];
+                    if (warranties['Smartphones']) document.getElementById('warrantySmartphones').value = warranties['Smartphones'];
+                    if (warranties['Ordinateurs portables']) document.getElementById('warrantyOrdinateursPortables').value = warranties['Ordinateurs portables'];
+                    if (warranties['PC fixes']) document.getElementById('warrantyPCFixes').value = warranties['PC fixes'];
+                    if (warranties['Tablettes']) document.getElementById('warrantyTablettes').value = warranties['Tablettes'];
+                    if (warranties['Accessoires']) document.getElementById('warrantyAccessoires').value = warranties['Accessoires'];
+                    if (warranties['Téléphones fixes']) document.getElementById('warrantyTelephonesFixes').value = warranties['Téléphones fixes'];
+                    if (warranties['Montres connectées']) document.getElementById('warrantyMontresConnectees').value = warranties['Montres connectées'];
+                    if (warranties['general']) document.getElementById('warrantyGeneral').value = warranties['general'];
+                    return;
+                }
+                
+                // Gérer les contacts
+                if (key === 'contacts' && typeof settings.invoice[key] === 'object') {
+                    const contacts = settings.invoice[key];
+                    if (contacts.youtube) document.getElementById('contactYouTube').value = contacts.youtube;
+                    if (contacts.instagram) document.getElementById('contactInstagram').value = contacts.instagram;
+                    if (contacts.tiktok) document.getElementById('contactTikTok').value = contacts.tiktok;
+                    if (contacts.snapchat) document.getElementById('contactSnapchat').value = contacts.snapchat;
+                    if (contacts.whatsapp) document.getElementById('contactWhatsApp').value = contacts.whatsapp;
+                    if (contacts.x) document.getElementById('contactX').value = contacts.x;
+                    if (contacts.facebook) document.getElementById('contactFacebook').value = contacts.facebook;
+                    if (contacts.threads) document.getElementById('contactThreads').value = contacts.threads;
+                    if (contacts.telegram) document.getElementById('contactTelegram').value = contacts.telegram;
+                    if (contacts.pinterest) document.getElementById('contactPinterest').value = contacts.pinterest;
+                    if (contacts.linkedin) document.getElementById('contactLinkedIn').value = contacts.linkedin;
+                    return;
+                }
+                
                 const element = document.getElementById(key);
                 if (element) {
                     if (element.type === 'checkbox') {
@@ -142,9 +173,11 @@ async function loadSettings() {
             // silencieux
         }
 
-        // Favicon preview from settings
+        // Favicon preview: load from standalone FAVICON_URL key or fallback
         try {
-            const faviconUrl = settings?.general?.faviconUrl || settings?.favicon || null;
+            let faviconUrl = null;
+            try { const fv = await apiStorage.getItem('FAVICON_URL'); if (fv) faviconUrl = fv; } catch(e) {}
+            if (!faviconUrl) faviconUrl = settings?.general?.faviconUrl || settings?.favicon || null;
             const urlInput = document.getElementById('faviconUrl');
             const preview = document.getElementById('faviconPreview');
             if (urlInput) urlInput.value = faviconUrl || '';
@@ -341,12 +374,35 @@ async function saveInvoiceSettings() {
             quotationPrefix: document.getElementById('quotationPrefix').value,
             paymentTerms: parseInt(document.getElementById('paymentTerms').value),
             invoiceFooter: document.getElementById('invoiceFooter').value,
-            autoInvoiceNumber: document.getElementById('autoInvoiceNumber').checked
+            autoInvoiceNumber: document.getElementById('autoInvoiceNumber').checked,
+            warranties: {
+                'Smartphones': document.getElementById('warrantySmartphones').value,
+                'Ordinateurs portables': document.getElementById('warrantyOrdinateursPortables').value,
+                'PC fixes': document.getElementById('warrantyPCFixes').value,
+                'Tablettes': document.getElementById('warrantyTablettes').value,
+                'Accessoires': document.getElementById('warrantyAccessoires').value,
+                'Téléphones fixes': document.getElementById('warrantyTelephonesFixes').value,
+                'Montres connectées': document.getElementById('warrantyMontresConnectees').value,
+                'general': document.getElementById('warrantyGeneral').value
+            },
+            contacts: {
+                youtube: document.getElementById('contactYouTube').value,
+                instagram: document.getElementById('contactInstagram').value,
+                tiktok: document.getElementById('contactTikTok').value,
+                snapchat: document.getElementById('contactSnapchat').value,
+                whatsapp: document.getElementById('contactWhatsApp').value,
+                x: document.getElementById('contactX').value,
+                facebook: document.getElementById('contactFacebook').value,
+                threads: document.getElementById('contactThreads').value,
+                telegram: document.getElementById('contactTelegram').value,
+                pinterest: document.getElementById('contactPinterest').value,
+                linkedin: document.getElementById('contactLinkedIn').value
+            }
         };
 
         // Sauvegarder les méthodes de paiement via endpoint dédié (format JSON canonique)
         const methodsText = document.getElementById('invoicePaymentMethods').value || '';
-await apiRequest('/api/user-settings/invoice/payment-methods', {
+        await apiRequest('/api/user-settings/invoice/payment-methods', {
             method: 'POST',
             data: { methods: methodsText }
         });
@@ -1257,9 +1313,6 @@ async function uploadFavicon() {
         // Update actual favicon in page
         updatePageFavicon(url);
 
-        // Save to settings
-        await apiStorage.updateAppSetting('general', { faviconUrl: url });
-
         showSuccess("Favicon mis à jour");
     } catch (e) {
         console.error(e);
@@ -1290,9 +1343,6 @@ async function resetFavicon() {
 
         // Reset to default favicon
         updatePageFavicon('/static/favicon.ico');
-
-        // Remove from settings
-        await apiStorage.updateAppSetting('general', { faviconUrl: null });
 
         showSuccess("Favicon réinitialisé");
     } catch (e) {
@@ -1350,3 +1400,181 @@ window.confirmDeleteCategory = confirmDeleteCategory;
 window.startCreateCategoryFromName = startCreateCategoryFromName;
 window.uploadFavicon = uploadFavicon;
 window.resetFavicon = resetFavicon;
+
+// ===== GESTION WHATSAPP =====
+
+let whatsappStatusInterval = null;
+
+async function refreshWhatsAppStatus() {
+    const statusContainer = document.getElementById('whatsappStatusContainer');
+    const qrContainer = document.getElementById('whatsappQrContainer');
+    const qrImage = document.getElementById('whatsappQrImage');
+    const restartBtn = document.getElementById('restartWhatsAppBtn');
+    const logoutBtn = document.getElementById('logoutWhatsAppBtn');
+    
+    if (!statusContainer) return;
+    
+    try {
+        statusContainer.innerHTML = `
+            <div class="d-flex align-items-center">
+                <div class="spinner-border spinner-border-sm text-primary me-2" role="status">
+                    <span class="visually-hidden">Chargement...</span>
+                </div>
+                <span>Vérification du statut...</span>
+            </div>
+        `;
+        
+        const response = await axios.get('/api/whatsapp/status', { withCredentials: true });
+        const data = response.data;
+        
+        let statusHtml = '';
+        let statusClass = '';
+        let statusIcon = '';
+        let statusText = '';
+        
+        switch (data.status) {
+            case 'connected':
+                statusClass = 'success';
+                statusIcon = 'check-circle-fill';
+                statusText = 'Connecté';
+                if (restartBtn) restartBtn.style.display = 'inline-block';
+                if (logoutBtn) logoutBtn.style.display = 'inline-block';
+                if (qrContainer) qrContainer.style.display = 'none';
+                break;
+            case 'qr_ready':
+                statusClass = 'warning';
+                statusIcon = 'exclamation-triangle-fill';
+                statusText = 'En attente de scan';
+                if (restartBtn) restartBtn.style.display = 'inline-block';
+                if (logoutBtn) logoutBtn.style.display = 'none';
+                loadWhatsAppQR();
+                break;
+            case 'authenticated':
+                statusClass = 'info';
+                statusIcon = 'info-circle-fill';
+                statusText = 'Authentifié - Connexion en cours...';
+                if (restartBtn) restartBtn.style.display = 'inline-block';
+                if (logoutBtn) logoutBtn.style.display = 'none';
+                if (qrContainer) qrContainer.style.display = 'none';
+                setTimeout(refreshWhatsAppStatus, 3000);
+                break;
+            case 'disconnected':
+            case 'auth_failure':
+                statusClass = 'danger';
+                statusIcon = 'x-circle-fill';
+                statusText = data.status === 'auth_failure' ? 'Échec d\'authentification' : 'Déconnecté';
+                if (restartBtn) restartBtn.style.display = 'inline-block';
+                if (logoutBtn) logoutBtn.style.display = 'none';
+                if (qrContainer) qrContainer.style.display = 'none';
+                break;
+            case 'initializing':
+                statusClass = 'info';
+                statusIcon = 'hourglass-split';
+                statusText = 'Initialisation...';
+                if (restartBtn) restartBtn.style.display = 'none';
+                if (logoutBtn) logoutBtn.style.display = 'none';
+                if (qrContainer) qrContainer.style.display = 'none';
+                setTimeout(refreshWhatsAppStatus, 3000);
+                break;
+            default:
+                if (data.status && data.status.startsWith('loading_')) {
+                    statusClass = 'info';
+                    statusIcon = 'hourglass-split';
+                    const percent = data.status.split('_')[1] || '0';
+                    statusText = `Chargement... ${percent}%`;
+                    setTimeout(refreshWhatsAppStatus, 2000);
+                } else {
+                    statusClass = 'secondary';
+                    statusIcon = 'question-circle-fill';
+                    statusText = `Statut inconnu: ${data.status}`;
+                }
+                if (restartBtn) restartBtn.style.display = 'inline-block';
+                if (logoutBtn) logoutBtn.style.display = 'none';
+                if (qrContainer) qrContainer.style.display = 'none';
+        }
+        
+        statusHtml = `
+            <div class="alert alert-${statusClass} d-flex align-items-center mb-0">
+                <i class="bi bi-${statusIcon} me-2"></i>
+                <strong>${statusText}</strong>
+            </div>
+        `;
+        
+        statusContainer.innerHTML = statusHtml;
+        
+    } catch (error) {
+        console.error('Error fetching WhatsApp status:', error);
+        statusContainer.innerHTML = `
+            <div class="alert alert-danger mb-0">
+                <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                <strong>Erreur:</strong> Impossible de récupérer le statut WhatsApp. 
+                Le service WhatsApp est peut-être hors ligne.
+            </div>
+        `;
+        if (restartBtn) restartBtn.style.display = 'none';
+        if (logoutBtn) logoutBtn.style.display = 'none';
+        if (qrContainer) qrContainer.style.display = 'none';
+    }
+}
+
+async function loadWhatsAppQR() {
+    const qrContainer = document.getElementById('whatsappQrContainer');
+    const qrImage = document.getElementById('whatsappQrImage');
+    
+    if (!qrContainer || !qrImage) return;
+    
+    try {
+        const response = await axios.get('/api/whatsapp/qr', { withCredentials: true });
+        const data = response.data;
+        
+        if (data.qr_code) {
+            qrImage.src = data.qr_code;
+            qrContainer.style.display = 'block';
+            
+            if (!whatsappStatusInterval) {
+                whatsappStatusInterval = setInterval(refreshWhatsAppStatus, 5000);
+            }
+        } else {
+            qrContainer.style.display = 'none';
+            if (whatsappStatusInterval) {
+                clearInterval(whatsappStatusInterval);
+                whatsappStatusInterval = null;
+            }
+        }
+    } catch (error) {
+        console.error('Error loading WhatsApp QR:', error);
+        qrContainer.style.display = 'none';
+    }
+}
+
+async function restartWhatsAppSession() {
+    if (!confirm('Êtes-vous sûr de vouloir redémarrer la session WhatsApp ?')) return;
+    
+    try {
+        showInfo('Redémarrage de la session WhatsApp...');
+        await axios.post('/api/whatsapp/restart', {}, { withCredentials: true });
+        showSuccess('Session WhatsApp redémarrée avec succès');
+        setTimeout(refreshWhatsAppStatus, 2000);
+    } catch (error) {
+        console.error('Error restarting WhatsApp:', error);
+        showError('Erreur lors du redémarrage de la session WhatsApp');
+    }
+}
+
+async function logoutWhatsAppSession() {
+    if (!confirm('Êtes-vous sûr de vouloir déconnecter WhatsApp ? Vous devrez scanner à nouveau le QR code.')) return;
+    
+    try {
+        showInfo('Déconnexion de WhatsApp...');
+        await axios.post('/api/whatsapp/logout', {}, { withCredentials: true });
+        showSuccess('WhatsApp déconnecté avec succès');
+        setTimeout(refreshWhatsAppStatus, 2000);
+    } catch (error) {
+        console.error('Error logging out WhatsApp:', error);
+        showError('Erreur lors de la déconnexion de WhatsApp');
+    }
+}
+
+window.refreshWhatsAppStatus = refreshWhatsAppStatus;
+window.restartWhatsAppSession = restartWhatsAppSession;
+window.logoutWhatsAppSession = logoutWhatsAppSession;

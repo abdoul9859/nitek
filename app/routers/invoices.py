@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Request, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import desc, func, and_, or_
 from typing import List, Optional
@@ -295,6 +295,8 @@ async def list_invoices_paginated(
             "notes": inv.notes,
             "show_tax": bool(inv.show_tax),
             "price_display": inv.price_display or "FCFA",
+            "discount": float(inv.discount or 0),
+            "discount_type": inv.discount_type or "fixed",
             "created_at": inv.created_at,
         })
 
@@ -331,8 +333,12 @@ async def get_invoice(
     _ = invoice.payments
 
     client_name = None
+    client_phone = None
     try:
-        client_name = db.query(Client.name).filter(Client.client_id == invoice.client_id).scalar()
+        client_row = db.query(Client.name, Client.phone).filter(Client.client_id == invoice.client_id).first()
+        if client_row:
+            client_name = client_row[0]
+            client_phone = client_row[1]
     except Exception:
         client_name = None
 
@@ -341,6 +347,7 @@ async def get_invoice(
         "invoice_number": invoice.invoice_number,
         "client_id": invoice.client_id,
         "client_name": client_name,
+        "client_phone": client_phone,
         "date": invoice.date,
         "due_date": invoice.due_date,
         "status": invoice.status,
@@ -352,6 +359,9 @@ async def get_invoice(
         "paid_amount": float(invoice.paid_amount or 0),
         "remaining_amount": float(invoice.remaining_amount or 0),
         "show_tax": bool(invoice.show_tax),
+        "discount": float(invoice.discount or 0),
+        "discount_type": invoice.discount_type or "fixed",
+        "discount_reason": invoice.discount_reason,
         "notes": invoice.notes,
         "items": [
             {
@@ -360,6 +370,8 @@ async def get_invoice(
                 "product_name": it.product_name,
                 "quantity": it.quantity,
                 "price": float(it.price or 0),
+                "discount": float(it.discount or 0),
+                "discount_reason": getattr(it, 'discount_reason', None),
                 "total": float(it.total or 0)
             } for it in (invoice.items or [])
         ],
@@ -417,6 +429,9 @@ async def create_invoice(
             due_date=final_due_date,
             payment_method=invoice_data.payment_method,
             subtotal=invoice_data.subtotal,
+            discount=invoice_data.discount,
+            discount_type=invoice_data.discount_type,
+            discount_reason=getattr(invoice_data, 'discount_reason', None),
             tax_rate=invoice_data.tax_rate,
             tax_amount=invoice_data.tax_amount,
             total=invoice_data.total,
@@ -442,6 +457,8 @@ async def create_invoice(
                     product_name=safe_custom_name,
                     quantity=item_data.quantity,
                     price=item_data.price,
+                    discount=getattr(item_data, 'discount', 0) or 0,
+                    discount_reason=getattr(item_data, 'discount_reason', None),
                     total=item_data.total
                 )
                 db.add(db_item)
@@ -500,10 +517,12 @@ async def create_invoice(
                 product_name=safe_name,
                 quantity=item_data.quantity,
                 price=item_data.price,
+                discount=getattr(item_data, 'discount', 0) or 0,
+                discount_reason=getattr(item_data, 'discount_reason', None),
                 total=item_data.total
             )
             db.add(db_item)
-            
+
             # Mettre à jour le stock et créer un mouvement
             product.quantity = (product.quantity or 0) - item_data.quantity
             try:
@@ -810,6 +829,9 @@ async def update_invoice(
         invoice.due_date = invoice_data.due_date
         invoice.payment_method = invoice_data.payment_method
         invoice.subtotal = invoice_data.subtotal
+        invoice.discount = invoice_data.discount
+        invoice.discount_type = invoice_data.discount_type
+        invoice.discount_reason = getattr(invoice_data, 'discount_reason', None)
         invoice.tax_rate = invoice_data.tax_rate
         invoice.tax_amount = invoice_data.tax_amount
         invoice.total = invoice_data.total
@@ -844,6 +866,8 @@ async def update_invoice(
                     product_name=safe_custom_name,
                     quantity=item_data.quantity,
                     price=item_data.price,
+                    discount=getattr(item_data, 'discount', 0) or 0,
+                    discount_reason=getattr(item_data, 'discount_reason', None),
                     total=item_data.total,
                 )
                 db.add(db_item)
@@ -897,6 +921,8 @@ async def update_invoice(
                 product_name=safe_name,
                 quantity=item_data.quantity,
                 price=item_data.price,
+                discount=getattr(item_data, 'discount', 0) or 0,
+                discount_reason=getattr(item_data, 'discount_reason', None),
                 total=item_data.total,
             )
             db.add(db_item)
@@ -963,6 +989,9 @@ async def update_invoice(
             "notes": invoice.notes,
             "show_tax": bool(invoice.show_tax),
             "price_display": invoice.price_display or "FCFA",
+            "discount": float(invoice.discount or 0),
+            "discount_type": invoice.discount_type or "fixed",
+            "discount_reason": invoice.discount_reason,
             "created_at": getattr(invoice, "created_at", None),
             "items": [
                 {
@@ -971,6 +1000,8 @@ async def update_invoice(
                     "product_name": it.product_name,
                     "quantity": it.quantity,
                     "price": float(it.price or 0),
+                    "discount": float(it.discount or 0),
+                    "discount_reason": getattr(it, 'discount_reason', None),
                     "total": float(it.total or 0),
                 }
                 for it in (invoice.items or [])
@@ -1585,3 +1616,136 @@ async def create_delivery_note_from_invoice(
         db.rollback()
         logging.error(f"Erreur lors de la génération du BL depuis facture: {e}")
         raise HTTPException(status_code=500, detail="Erreur serveur")
+
+# ==================== ENVOI WHATSAPP / EMAIL ====================
+
+import httpx
+from pydantic import BaseModel
+
+# Configuration n8n + Evolution API
+N8N_BASE_URL = os.getenv("N8N_BASE_URL", "http://n8n:5678")
+EVOLUTION_API_URL = os.getenv("EVOLUTION_API_URL", "http://evolution_api:8080")
+EVOLUTION_API_KEY = os.getenv("EVOLUTION_API_KEY", "")
+EVOLUTION_INSTANCE = os.getenv("EVOLUTION_INSTANCE", "nitek")
+
+class SendInvoiceWhatsAppRequest(BaseModel):
+    invoice_id: int
+
+class SendInvoiceEmailRequest(BaseModel):
+    invoice_id: int
+    email: str
+
+@router.post("/send-whatsapp")
+async def send_invoice_whatsapp(
+    request: Request,
+    data: SendInvoiceWhatsAppRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """Envoyer une facture par WhatsApp via Evolution API (téléphone auto depuis client)"""
+    try:
+        import re
+        from app.services.pdf_generator import generate_pdf_base64
+
+        invoice = db.query(Invoice).filter(Invoice.invoice_id == data.invoice_id).first()
+        if not invoice:
+            raise HTTPException(status_code=404, detail="Facture non trouvée")
+
+        client_obj = db.query(Client).filter(Client.client_id == invoice.client_id).first()
+        client_name = client_obj.name if client_obj else "Client"
+        client_phone = client_obj.phone if client_obj else None
+        if not client_phone:
+            raise HTTPException(status_code=400, detail="Ce client n'a pas de numéro de téléphone enregistré")
+
+        # Nettoyer le numéro
+        phone_clean = re.sub(r"[^\d]", "", client_phone)
+        default_country = os.getenv("DEFAULT_COUNTRY_CODE", "+221").replace("+", "")
+        if not phone_clean.startswith(default_country) and len(phone_clean) <= 10:
+            phone_clean = default_country + phone_clean
+
+        total = float(invoice.total or 0)
+        evo_headers = {"apikey": EVOLUTION_API_KEY, "Content-Type": "application/json"}
+
+        # Generate real PDF from the print template (HTML → PDF via WeasyPrint)
+        pdf_b64 = await generate_pdf_base64(f"/invoices/print/{data.invoice_id}")
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            # 1. Send text summary
+            text_msg = f"Bonjour {client_name},\n\nVeuillez trouver ci-joint votre facture {invoice.invoice_number} d'un montant de {total:,.0f} F CFA.\n\nMerci pour votre confiance."
+            text_resp = await client.post(
+                f"{EVOLUTION_API_URL}/message/sendText/{EVOLUTION_INSTANCE}",
+                headers=evo_headers,
+                json={"number": phone_clean, "text": text_msg},
+            )
+            text_resp.raise_for_status()
+
+            # 2. Send PDF document (base64-encoded)
+            doc_resp = await client.post(
+                f"{EVOLUTION_API_URL}/message/sendMedia/{EVOLUTION_INSTANCE}",
+                headers=evo_headers,
+                json={
+                    "number": phone_clean,
+                    "mediatype": "document",
+                    "media": pdf_b64,
+                    "caption": f"Facture {invoice.invoice_number}",
+                    "fileName": f"Facture_{invoice.invoice_number}.pdf",
+                },
+            )
+            doc_resp.raise_for_status()
+
+        return {"success": True, "message": f"Facture envoyée par WhatsApp au {phone_clean}"}
+
+    except HTTPException:
+        raise
+    except httpx.RequestError as e:
+        logging.error(f"Erreur connexion Evolution API: {e}")
+        raise HTTPException(status_code=503, detail="Service WhatsApp indisponible")
+    except Exception as e:
+        logging.error(f"Erreur envoi WhatsApp: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/send-email")
+async def send_invoice_email(
+    request: Request,
+    data: SendInvoiceEmailRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """Envoyer une facture par Email via n8n"""
+    try:
+        # Vérifier que la facture existe
+        invoice = db.query(Invoice).filter(Invoice.invoice_id == data.invoice_id).first()
+        if not invoice:
+            raise HTTPException(status_code=404, detail="Facture non trouvée")
+        
+        # Construire l'URL HTML de la facture
+        app_public_url = os.getenv("APP_PUBLIC_URL", "http://nitek_app:8000")
+        pdf_url = f"{app_public_url}/invoices/print/{data.invoice_id}"
+        
+        # Appeler le webhook n8n pour envoyer par email
+        webhook_url = f"{N8N_BASE_URL}/webhook/send-invoice-email"
+        
+        payload = {
+            "invoice_id": data.invoice_id,
+            "invoice_number": invoice.invoice_number,
+            "email": data.email,
+            "pdf_url": pdf_url,
+            "client_name": invoice.client.name if invoice.client else "Client",
+            "total": float(invoice.total or 0),
+        }
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(webhook_url, json=payload)
+
+        if response.status_code == 200:
+            return {"success": True, "message": "Facture envoyée par email"}
+        else:
+            logging.error(f"Erreur n8n Email: {response.status_code} - {response.text}")
+            return {"success": False, "message": f"Erreur n8n: {response.text}"}
+
+    except httpx.RequestError as e:
+        logging.error(f"Erreur connexion n8n: {e}")
+        raise HTTPException(status_code=503, detail="Service n8n indisponible")
+    except Exception as e:
+        logging.error(f"Erreur envoi email: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
